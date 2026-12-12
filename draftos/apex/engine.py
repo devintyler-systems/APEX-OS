@@ -8,6 +8,7 @@ Functions:
   get_archetype_pvc(conn, position_group, archetype_code) -> float
   compute_apex_composite(raw_score, position_group) -> float
   compute_apex_tier(apex_composite) -> str
+  derive_capital_range(apex_composite) -> str
   compute_divergence(apex_composite, consensus_rank, apex_tier, consensus_tier) -> dict
 """
 from __future__ import annotations
@@ -101,6 +102,34 @@ def compute_apex_tier(apex_composite: float) -> str:
         if apex_composite >= floor:
             return tier
     return "UDFA"
+
+
+# ---------------------------------------------------------------------------
+# Capital range (PVC-adjusted composite). Single source of truth: used by
+# run_apex_scoring_2026.py at write time and by export layers that must
+# re-derive capital for rows written before the Session 65 capital patch.
+# ---------------------------------------------------------------------------
+CAPITAL_BANDS: list[tuple[float, str]] = [
+    (85.0, "R1 Picks 1-10"),
+    (80.0, "R1 Picks 11-32"),
+    (74.0, "R2 Top"),
+    (68.0, "R2 Mid\u2013R3 Top"),
+    (62.0, "R3"),
+    (56.0, "R4"),
+    (50.0, "R5\u2013R6"),
+]
+
+
+def derive_capital_range(apex_composite: float) -> str:
+    """
+    Derive draft capital range from PVC-adjusted APEX composite score.
+    Capital must reflect what the system values the player at after PVC discount,
+    not the raw positional grade (RPG) before discount.
+    """
+    for floor, band in CAPITAL_BANDS:
+        if apex_composite >= floor:
+            return band
+    return "R7\u2013UDFA"
 
 
 def _apex_round_from_composite(apex_composite: float) -> float:

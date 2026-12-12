@@ -68,6 +68,7 @@ import anthropic
 
 from draftos.db.connect import connect
 from draftos.apex.engine import (
+    derive_capital_range,
     get_pvc,
     get_archetype_pvc,
     compute_apex_tier,
@@ -2322,27 +2323,8 @@ def _validate_response(data: dict, prospect_name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def _derive_capital_range(apex_composite: float) -> str:
-    """
-    Derive draft capital range from PVC-adjusted APEX composite score.
-    Capital must reflect what the system values the player at after PVC discount,
-    not the raw positional grade (RPG) before discount.
-    """
-    if apex_composite >= 85.0:
-        return "R1 Picks 1-10"
-    elif apex_composite >= 80.0:
-        return "R1 Picks 11-32"
-    elif apex_composite >= 74.0:
-        return "R2 Top"
-    elif apex_composite >= 68.0:
-        return "R2 Mid–R3 Top"
-    elif apex_composite >= 62.0:
-        return "R3"
-    elif apex_composite >= 56.0:
-        return "R4"
-    elif apex_composite >= 50.0:
-        return "R5–R6"
-    else:
-        return "R7–UDFA"
+    """Delegates to draftos.apex.engine.derive_capital_range (single source of truth)."""
+    return derive_capital_range(apex_composite)
 
 
 # ---------------------------------------------------------------------------
