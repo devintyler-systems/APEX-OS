@@ -11,19 +11,26 @@ What this script does
 3. Computes a deterministic fit score for every prospect × team pair (9 600 rows)
    using the existing evaluate_team_fit() engine.
 4. Creates team_prospect_fit if it does not exist (additive migration).
-5. Upserts all rows via INSERT OR REPLACE on (prospect_id, team_id, season_id).
-6. Backs up the DB before any write.
+5. Backs up the DB, then in one transaction DELETEs every season_id=1 row in
+   team_prospect_fit and INSERTs the full recomputed set. team_prospect_fit is
+   derived data (same pattern as build_consensus_2026), so a full rewrite is
+   the only way to drop rows for prospects that left the universe.
+6. GUARD: refuses to apply if an ACTIVE prospect would lose its fit rows
+   because it has no apex_v2.3 score row (score loss, not a universe change).
+   Override only after investigating: --allow-unscored-drop 1.
 
 Constraints
 -----------
 - season_id=1 only. Script refuses any other season value.
 - Does NOT touch apex_scores, prospect_consensus_rankings, or tags.
-- Idempotent: re-running produces identical rows (deterministic engine).
+- Idempotent: re-running produces identical rows (deterministic engine);
+  only last_updated differs between runs.
 
 Usage
 -----
     python -m scripts.rebuild_team_fit_2026 --apply 0   # dry run
-    python -m scripts.rebuild_team_fit_2026 --apply 1   # write
+    python -m scripts.rebuild_team_fit_2026 --apply 1   # write (delete + rewrite)
+    python -m scripts.rebuild_team_fit_2026 --apply 1 --allow-unscored-drop 1
 """
 
 from __future__ import annotations
@@ -88,8 +95,10 @@ _CREATE_FIT_INDEX_SQL = [
     "ON team_prospect_fit (prospect_id, season_id);",
 ]
 
+_DELETE_SEASON_SQL = "DELETE FROM team_prospect_fit WHERE season_id = ?"
+
 _INSERT_SQL = """
-INSERT OR REPLACE INTO team_prospect_fit (
+INSERT INTO team_prospect_fit (
     prospect_id, team_id, season_id,
     fit_score, fit_tier,
     deployment_fit, pick_fit, fm_risk_score,
@@ -400,7 +409,47 @@ def _print_delta_vs_db(conn, records: list[tuple], prospects: list[dict]) -> Non
     print()
 
 
-def _run(apply: bool) -> None:
+def _rows_to_drop(conn, prospects: list[dict]) -> tuple[list[tuple], list[tuple]]:
+    """
+    Prospects with stored season rows that the rewrite will not recreate.
+    Returns (inactive_or_out_of_universe, active_unscored):
+      - active_unscored: prospects.is_active=1 with NO apex_v2.3 score row.
+        These rows exist because scores existed when the table was last built;
+        dropping them silently would hide score loss.
+    """
+    exists = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='team_prospect_fit'"
+    ).fetchone()[0]
+    if not exists:
+        return [], []
+    keep = {p["prospect_id"] for p in prospects}
+    rows = conn.execute(
+        """
+        SELECT f.prospect_id, COUNT(*) AS n, p.display_name, p.is_active,
+               EXISTS (SELECT 1 FROM apex_scores a
+                       WHERE a.prospect_id = f.prospect_id AND a.season_id = f.season_id
+                         AND a.model_version = ?) AS has_v23
+        FROM team_prospect_fit f
+        LEFT JOIN prospects p ON p.prospect_id = f.prospect_id AND p.season_id = f.season_id
+        WHERE f.season_id = ?
+        GROUP BY f.prospect_id
+        ORDER BY f.prospect_id
+        """,
+        (MODEL_VERSION, SEASON_ID),
+    ).fetchall()
+    out_of_universe, active_unscored = [], []
+    for r in rows:
+        if r["prospect_id"] in keep:
+            continue
+        item = (r["prospect_id"], r["display_name"] or "?", r["n"])
+        if r["is_active"] == 1 and not r["has_v23"]:
+            active_unscored.append(item)
+        else:
+            out_of_universe.append(item)
+    return out_of_universe, active_unscored
+
+
+def _run(apply: bool, allow_unscored_drop: bool = False) -> None:
     with connect() as conn:
         # ------------------------------------------------------------------
         # Load universe
@@ -443,6 +492,20 @@ def _run(apply: bool) -> None:
 
         _print_delta_vs_db(conn, records, prospects)
 
+        dropped, unscored = _rows_to_drop(conn, prospects)
+        print(f"Rows dropped by rewrite (inactive / out of universe): "
+              f"{sum(n for _, _, n in dropped)} rows, {len(dropped)} prospects")
+        print(f"Rows dropped by rewrite (ACTIVE, no {MODEL_VERSION} score): "
+              f"{sum(n for _, _, n in unscored)} rows, {len(unscored)} prospects")
+        for pid, name, n in unscored:
+            print(f"  pid={pid:>5d}  {name:<26s} rows={n}")
+        print()
+        if unscored and apply and not allow_unscored_drop:
+            print("REFUSED: active prospects would lose fit rows because they have no "
+                  f"{MODEL_VERSION} score row. Restore or re-score them first, or re-run with "
+                  "--allow-unscored-drop 1 after confirming the loss is intended.")
+            sys.exit(2)
+
         if not apply:
             # Sample: top-5 fit scores across all pairs
             sorted_recs = sorted(records, key=lambda r: r[3], reverse=True)
@@ -465,8 +528,18 @@ def _run(apply: bool) -> None:
         else:
             print("team_prospect_fit table already exists.")
 
-        conn.executemany(_INSERT_SQL, records)
-        conn.commit()
+        # sqlite3 opens an implicit transaction at the DELETE; commit covers
+        # DELETE + INSERTs together, rollback restores the prior rows.
+        try:
+            deleted = conn.execute(_DELETE_SEASON_SQL, (SEASON_ID,)).rowcount
+            conn.executemany(_INSERT_SQL, records)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            print("ERROR: rewrite failed; transaction rolled back. DB unchanged.")
+            raise
+        print(f"Deleted  : {deleted} rows (season_id={SEASON_ID})")
+        print(f"Inserted : {len(records)} rows")
 
         # Verify
         count = conn.execute(
@@ -505,8 +578,15 @@ def main() -> None:
         choices=[0, 1],
         help="0 = dry run (default), 1 = write to DB",
     )
+    parser.add_argument(
+        "--allow-unscored-drop",
+        type=int,
+        default=0,
+        choices=[0, 1],
+        help="1 = allow dropping fit rows for ACTIVE prospects with no score row",
+    )
     args = parser.parse_args()
-    _run(apply=bool(args.apply))
+    _run(apply=bool(args.apply), allow_unscored_drop=bool(args.allow_unscored_drop))
 
 
 if __name__ == "__main__":
