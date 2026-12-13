@@ -13,8 +13,17 @@ BOOTSTRAP_FILE = ROOT / "BOOTSTRAP_PACKET.txt"
 # -- UPDATE THIS EVERY SESSION -----------------------------------------------
 # Set to the session number you are currently closing.
 # The validation gate uses this to detect stale milestone content.
-CURRENT_SESSION = 79   # <-- change this before running end_session.py
+CURRENT_SESSION = 124  # <-- change this before running end_session.py
 # ----------------------------------------------------------------------------
+
+# Matches the FIRST "## Next Milestone" heading, with or without the legacy
+# "(Single Target)" suffix. STATE_SNAPSHOT.md keeps old session blocks below the
+# current one, so the first match is the current milestone. (Sessions 122-124 wrote
+# "## Next Milestone"; the old (Single Target)-only pattern skipped them and kept
+# extracting a stale Session 121 heading from the history section.)
+NEXT_MILESTONE_RE = re.compile(
+    r"^##\s*Next Milestone(?:\s*\(Single Target\))?\s*$", re.MULTILINE
+)
 
 
 def run(cmd: list[str]) -> str:
@@ -106,12 +115,9 @@ def validate_state_snapshot_content() -> None:
         raise SystemExit(1)
 
     # Extract next milestone text
-    m = re.search(
-        r"^##\s*Next Milestone\s*\(Single Target\)\s*$",
-        content, flags=re.MULTILINE
-    )
+    m = NEXT_MILESTONE_RE.search(content)
     if not m:
-        print("FAIL: STATE_SNAPSHOT.md missing '## Next Milestone (Single Target)' heading.")
+        print("FAIL: STATE_SNAPSHOT.md missing '## Next Milestone' heading.")
         raise SystemExit(1)
 
     after = content[m.end():]
@@ -193,7 +199,7 @@ def extract_next_milestone(state_text: str) -> str:
       <milestone text>
     """
     # Find the heading
-    m = re.search(r"^##\s*Next Milestone\s*\(Single Target\)\s*$", state_text, flags=re.MULTILINE)
+    m = NEXT_MILESTONE_RE.search(state_text)
     if not m:
         return "UNKNOWN (Next Milestone heading not found in STATE_SNAPSHOT.md)"
 
