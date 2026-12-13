@@ -4,7 +4,7 @@ APEX OS is a deterministic draft operating system that turns 16 ranking sources,
 
 ---
 
-Last Updated (UTC): 2026-04-25T01:50:13.633713+00:00
+Last Updated (UTC): 2026-12-13T21:20:00+00:00
 
 ---
 
@@ -25,6 +25,100 @@ Last Updated (UTC): 2026-04-25T01:50:13.633713+00:00
 As of Session 101 (post-fix): DEDUP_GHOST and INACTIVE_SNAPSHOT passes complete. 304 MULTI_ACTIVE real-school clusters remain — require manual review before any further deactivation.
 
 ## Last Completed Milestone
+
+Session 124 close (Lost-score restore + scorer force-delete fix. Team-fit full rewrite with S-4 rules. Draft Card exporter. PR #5 merged.)
+
+Session 124 close:
+- DB writes: YES (canonical C:\DraftOS). Backups:
+  data/exports/backups/draftos.sqlite.backup.restore_apex_20261213T210310Z
+  data/exports/backups/draftos_20261213T210349Z_rebuild_team_fit.sqlite
+- Schema change: none.
+- Migrations applied: 62 total (unchanged).
+- Active prospects: 891 (unchanged).
+- apex_scores: 269 active v2.3 scores (was 261; +8 restored, no re-scores).
+- divergence_flags: +8 v2.3 rows restored (original draft-night values).
+- draft_results: APEX coverage 63/63 (was 61/63).
+- team_prospect_fit: 8,608 rows / 269 prospects (was 9,600 / 300, incl. 67 inactive).
+- override_log: +18 rows (override_type='RESTORE').
+- Verified: 8 restored rows present; 63 picks with apex_score_at_draft;
+  Stroman (824) SF 66.9 VIABLE, CHI 76.2 STRONG, SEA 61.5 VIABLE, NYJ 56.0 FRINGE.
+
+Key work completed:
+1. LOST APEX SCORES — ROOT CAUSE + RESTORE:
+   Commit 5ba5494 (S-ghost remediation, 2026-04-24) ran forced re-scores whose force
+   path COMMITTED a DELETE of apex_scores + divergence_flags before the API call. Eight
+   calls failed, leaving 8 ACTIVE prospects with no v2.3 row: Jacas (18), Igbinosun (36),
+   D. Moore (37), McCoy (38), Brazzell (65), Abney (74), Coleman (141), Will Lee (3593).
+   Side effect: draft_results #55 Jacas and #62 Igbinosun seeded with NULL
+   apex_score_at_draft (migration 0061 ran after the loss).
+   scripts/restore_lost_apex_scores_2026.py restores the exact rows from the DB at
+   commit 4365c83 (original apex_id/div_id, NO re-score — preserves draft-night baseline
+   for the post-draft audit). Backfills draft_results only when the score predates the
+   pick's round start. Backup, single transaction, idempotent, never overwrites a newer
+   score, refuses inactive/re-positioned pids. Applied to canonical DB.
+   Restored: Jacas 74.3 DAY1 EDGE-4 | Igbinosun 57.9 DAY2 CB-2 | Moore 70.1 DAY1 CB-3 |
+   McCoy 81.2 DAY1 CB-1 | Brazzell 43.9 DAY3 WR-2 | Abney 67.2 DAY2 CB-2 |
+   Coleman 53.5 DAY3 RB-1 | Will Lee 54.0 DAY3 CB-5.
+
+2. SCORER FORCE-DELETE FIX (scripts/run_apex_scoring_2026.py):
+   --force single and prospect-ids paths now pass force_replace to _score_prospect,
+   which deletes old rows in the SAME transaction as the new write, only after the
+   response parses and validates. A failed API call keeps the existing score.
+   Prompt context unchanged (built as if no prior row exists). NOT yet exercised live —
+   first real test is the next forced re-score.
+
+3. TEAM-FIT REBUILD = DELETE + REWRITE (scripts/rebuild_team_fit_2026.py):
+   --apply 1: backup, then one transaction: DELETE season_id=1 rows + INSERT full set
+   (upsert could never clear rows for prospects that left the universe).
+   Guard: exit 2 if any ACTIVE prospect would lose fit rows for lack of a v2.3 score;
+   --allow-unscored-drop 1 overrides. Prints delta vs DB and drop lists.
+   Applied: 6,898 of 8,608 rows changed score, 2,844 changed tier (mostly drift since
+   4/24, not new rules). Final tiers: IDEAL 2, STRONG 601, VIABLE 3,356, FRINGE 4,649.
+
+4. S-4 TEAM-FIT RULES + SECONDARY NEEDS (draftos/team_fitevaluator.py):
+   S-4: +8 zone/quarters coverage family, +4 low man rate, -10 + FM-6 active on high
+   man rate (single-high proxy — S_SPLIT_FIELD_USAGE is ROTATION_HEAVY for 31/32 teams,
+   non-discriminating). FM-6 suppressed for zone families without high man rate.
+   All positions: +4 deployment for declared secondary need (premium stays +8).
+   Batch rebuild and app path (draftos/queries/team_fit.get_team_fit_context) both
+   read secondary_needs.
+
+5. DRAFT CARD EXPORTER (scripts/export_draft_card_2026.py):
+   Read-only HTML Draft Card per prospect in the detail-drawer style.
+   --mode at_draft (default: row matching draft_results.apex_score_at_draft, else newest
+   pre-R1 row) | latest. Fallbacks F1-F4 printed in a Provenance block + manifest:
+   F1 re-derive capital for apex_v2.2 rows only; F2 borrow FM/translation risk from
+   newest row that has them; F3 SIGNATURE_PLAY_SUPPRESS (apex_id 793, Bailey v2.3
+   "Red River Showdown") -> Signature Rep from pass-rush charting; F4 archetype-scoped
+   COMP_OVERRIDES (Bailey EDGE-1 ceiling = Von Miller).
+   Capital bands moved to draftos.apex.engine.derive_capital_range (scorer delegates;
+   outputs identical). Output: data/exports/draft_cards/ (gitignored).
+   Cards built: David Bailey (41, v2.2 88.4 ELITE EDGE-1), Jalen Stroman (824).
+
+6. TESTS: +29 (export_draft_card 13, team_fitevaluator 8, rebuild_team_fit 3,
+   restore_lost_apex_scores 5). Suite 47 passed (2 in_season modules need polars).
+
+Open findings (not fixed):
+- prospect_measurables source=bigboard_2026: all 696 rows store height_in in scout
+  notation (6003 = 6'0 3/8"), not inches. Needs an additive migration.
+- David Bailey v2.3 (apex_id 793) narrative cites "Red River Showdown" (Texas/OU, not
+  Texas Tech); other game stats unsourced. Snapshot-logged 84.7 patch for pid 41 is not
+  in DB and has no override_log entry.
+- Jalen Stroman v2.3 narrative cites a 2024 Clemson game Notre Dame did not play.
+  Ghost row pid 3887 (__dedup_3887__, inactive) — benign.
+- 60 other drafted Draft Cards: comps are auto-picked and signature plays unreviewed.
+  Do not distribute before review.
+- divergence on restored rows is the 4/24 draft-night computation; a future
+  --batch divergence recompute will overwrite it with current ranks.
+- Exporter not yet wired into run_weekly_update.py.
+
+## Next Milestone
+
+Session 125: Push hide_drafted awareness into Draft Mode remaining board (carried from S124 plan).
+Off-board (drafted) prospects should be excluded from Best Available automatically.
+No DB changes.
+
+## Last Completed Milestone (previous)
 
 Session 123 close (Big Board "Hide Drafted" toggle live. Styler row-muting removed.)
 
@@ -48,14 +142,6 @@ Key work completed:
    Removed .apply(axis=1) chain that applied rgba 0.32 + line-through to drafted rows.
    It was not rendering due to Streamlit stylesheet conflicts. Removed entirely.
    Drafted cell .map() styling (muted gray badge text) retained — it works.
-
-## Next Milestone
-
-Session 124: Push hide_drafted awareness into Draft Mode remaining board.
-Off-board (drafted) prospects should be excluded from Best Available automatically.
-No DB changes.
-
-## Last Completed Milestone (previous)
 
 Session 120 close (App UI bug fixes: APEX Board Signal column, clickable Alerts bar, Scout Card tab rename, Draft Mode remaining count footnote. PNG card renderer rebuilt via Playwright subprocess.)
 
