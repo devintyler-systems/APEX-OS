@@ -2511,10 +2511,21 @@ def _score_prospect(
     backed_up:               bool,
     consensus_rank_override: int | None = None,
     consensus_tier_override: str | None = None,
+    force_replace:           bool = False,
 ) -> tuple[bool, bool]:
     """
     Score a single prospect end-to-end.
     Returns (success: bool, backed_up: bool).
+
+    force_replace: replace this prospect's existing apex_scores + divergence_flags
+      rows for MODEL_VERSION. The old rows are deleted only AFTER a new score has
+      been parsed and validated, in the same transaction as the new write, so a
+      failed API call or bad response leaves the existing score untouched.
+      (Before this, the force paths committed the DELETE before the API call; a
+      failure there silently dropped 8 active prospects' v2.3 rows in 5ba5494 —
+      see scripts/restore_lost_apex_scores_2026.py.)
+      The prompt is built as if no prior row exists, matching the old
+      delete-first behavior.
 
     consensus_rank_override: if provided, overrides the DB consensus_rank for
       both the prompt context and divergence computation. Used for calibration
@@ -2609,6 +2620,9 @@ def _score_prospect(
         """,
         (prospect_id, season_id, MODEL_VERSION),
     ).fetchone()
+    if force_replace:
+        # Preserve delete-first prompt semantics without deleting yet.
+        existing_score = None
 
     # Extract archetype_code: "EDGE-1 Every-Down Disruptor" → "EDGE-1"
     existing_archetype_code = None
@@ -2746,6 +2760,17 @@ def _score_prospect(
 
     backed_up = backup_once(backed_up)
 
+    if force_replace:
+        # Same transaction as the upserts below; committed together at the end.
+        conn.execute(
+            "DELETE FROM apex_scores WHERE prospect_id=? AND season_id=? AND model_version=?",
+            (prospect_id, season_id, MODEL_VERSION),
+        )
+        conn.execute(
+            "DELETE FROM divergence_flags WHERE prospect_id=? AND season_id=? AND model_version=?",
+            (prospect_id, season_id, MODEL_VERSION),
+        )
+
     upsert_apex_score(
         conn,
         prospect_id=prospect_id,
@@ -2771,6 +2796,7 @@ def _score_prospect(
         divergence=divergence,
         position_tier=pos_tier,
     )
+    conn.commit()
 
     print(f"  [OK] Written to DB")
     return True, backed_up
@@ -3046,8 +3072,10 @@ def _run_single(
     Looks up the prospect from DB. Uses --position override if provided,
     otherwise resolves from DB position_group / position_raw.
 
-    If --force and --apply 1: deletes existing apex_scores + divergence_flags
-    rows for this prospect_id + model_version before writing new ones.
+    If --force and --apply 1: replaces existing apex_scores + divergence_flags
+    rows for this prospect_id + model_version, but only once the new score has
+    been validated (see _score_prospect force_replace). A failed call keeps the
+    existing rows.
     """
     row = conn.execute(
         """
@@ -3075,18 +3103,10 @@ def _run_single(
     print(f"  position={position}  school={school}  force={force}")
 
     if force and apply:
-        conn.execute(
-            "DELETE FROM apex_scores WHERE prospect_id=? AND season_id=? AND model_version=?",
-            (prospect_id, season_id, MODEL_VERSION),
-        )
-        conn.execute(
-            "DELETE FROM divergence_flags WHERE prospect_id=? AND season_id=? AND model_version=?",
-            (prospect_id, season_id, MODEL_VERSION),
-        )
-        conn.commit()
         print(
-            f"  [FORCE] Deleted existing apex_scores + divergence_flags "
-            f"rows for pid={prospect_id} model={MODEL_VERSION}"
+            f"  [FORCE] Existing apex_scores + divergence_flags rows for "
+            f"pid={prospect_id} model={MODEL_VERSION} will be replaced after a "
+            f"successful score"
         )
     elif force and not apply:
         print(
@@ -3104,6 +3124,7 @@ def _run_single(
     ok, _ = _score_prospect(
         client, conn, system_prompt,
         display_name, override, season_id, apply, False,
+        force_replace=force,
     )
 
     print(f"\n{'='*60}")
@@ -3126,8 +3147,9 @@ def _run_prospect_ids(
     Score specific prospects by prospect_id, always with force-delete semantics.
 
     Used for targeted re-scores (e.g. archetype corrections) without touching
-    the rest of the top-50. Deletes existing apex_scores + divergence_flags rows
-    before writing new ones (equivalent to --force --batch single for each pid).
+    the rest of the top-50. Replaces existing apex_scores + divergence_flags rows
+    once each new score validates (equivalent to --force --batch single for each
+    pid). A failed call keeps that prospect's existing rows.
 
     Looks up position, school, and display_name from DB. Applies ARCHETYPE_OVERRIDES
     if present for the given prospect_id.
@@ -3158,20 +3180,10 @@ def _run_prospect_ids(
         school       = row["school_canonical"] or "Unknown"
 
         print(f"\n{'='*60}")
-        print(f"  [FORCE] Deleting existing rows for pid={pid} ({display_name})")
+        print(f"  [FORCE] Rows for pid={pid} ({display_name}) are replaced only after a successful score")
 
-        if apply:
-            conn.execute(
-                "DELETE FROM apex_scores WHERE prospect_id=? AND season_id=? AND model_version=?",
-                (pid, season_id, MODEL_VERSION),
-            )
-            conn.execute(
-                "DELETE FROM divergence_flags WHERE prospect_id=? AND season_id=? AND model_version=?",
-                (pid, season_id, MODEL_VERSION),
-            )
-            conn.commit()
-        else:
-            print(f"  [DRY RUN] Would delete apex_scores + divergence_flags for pid={pid}")
+        if not apply:
+            print(f"  [DRY RUN] Would replace apex_scores + divergence_flags for pid={pid}")
 
         override = {
             "prospect_id":  pid,
@@ -3187,6 +3199,7 @@ def _run_prospect_ids(
         ok, backed_up = _score_prospect(
             client, conn, system_prompt,
             display_name, override, season_id, apply, backed_up,
+            force_replace=True,
         )
 
         if ok:
