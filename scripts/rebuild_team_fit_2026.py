@@ -288,6 +288,7 @@ def _load_teams(conn) -> dict[str, dict]:
         # Parse needs_json → premium_needs list (PREMIUM tier only, ordered by rank)
         needs_raw = _loads(r["needs_json"], [])
         premium_needs = [n["position"] for n in needs_raw if n.get("tier") == "PREMIUM"]
+        secondary_needs = [n["position"] for n in needs_raw if n.get("tier") == "SECONDARY"]
 
         # Parse depth_pressure_json → {position_group: "high"/"medium"/"low"} dict
         depth_raw = _loads(r["depth_pressure_json"], [])
@@ -305,6 +306,7 @@ def _load_teams(conn) -> dict[str, dict]:
             "coverage_bias":          r["coverage_bias"],
             "man_rate_tolerance":     r["man_rate_tolerance"],
             "premium_needs":          premium_needs,
+            "secondary_needs":        secondary_needs,
             "depth_chart_pressure":   depth_chart_pressure,
             "draft_capital":          _loads(r["draft_capital_json"], {}),
             "scheme_family":          r["scheme_family"],
@@ -360,6 +362,44 @@ def _build_records(prospects: list[dict], teams: dict[str, dict], ts: str) -> li
     return records
 
 
+def _print_delta_vs_db(conn, records: list[tuple], prospects: list[dict]) -> None:
+    """Compare computed fit_score/fit_tier with the rows currently in team_prospect_fit."""
+    exists = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='team_prospect_fit'"
+    ).fetchone()[0]
+    if not exists:
+        print("Delta vs DB : team_prospect_fit does not exist yet (all rows new).\n")
+        return
+    current = {
+        (r["prospect_id"], r["team_id"]): (r["fit_score"], r["fit_tier"])
+        for r in conn.execute(
+            "SELECT prospect_id, team_id, fit_score, fit_tier FROM team_prospect_fit WHERE season_id = ?",
+            (SEASON_ID,),
+        )
+    }
+    meta = {p["prospect_id"]: p for p in prospects}
+    changed, tier_moves, by_pos = [], 0, {}
+    for rec in records:
+        old = current.get((rec[0], rec[1]))
+        if old is None or abs((old[0] or 0) - rec[3]) > 1e-9:
+            changed.append((rec, old))
+            pos = meta[rec[0]]["position_group"]
+            by_pos[pos] = by_pos.get(pos, 0) + 1
+            if old is None or old[1] != rec[4]:
+                tier_moves += 1
+    print(f"Delta vs DB : {len(changed)} of {len(records)} rows change score; {tier_moves} change tier")
+    for pos, n in sorted(by_pos.items(), key=lambda kv: (-kv[1], kv[0])):
+        print(f"  {pos:<5} : {n}")
+    big = sorted(changed, key=lambda t: -abs(t[0][3] - (t[1][0] if t[1] else 0)))[:10]
+    if big:
+        print("Largest moves:")
+        for rec, old in big:
+            o = f"{old[0]:>5.1f} {old[1]:<6}" if old else "  new       "
+            print(f"  pid={rec[0]:>5d} {meta[rec[0]]['display_name'][:22]:<22} {rec[1]:<4} "
+                  f"{o} -> {rec[3]:>5.1f} {rec[4]}")
+    print()
+
+
 def _run(apply: bool) -> None:
     with connect() as conn:
         # ------------------------------------------------------------------
@@ -400,6 +440,8 @@ def _run(apply: bool) -> None:
         for tier in ("IDEAL", "STRONG", "VIABLE", "FRINGE", "POOR"):
             print(f"  {tier:<7} : {tier_counts.get(tier, 0)}")
         print()
+
+        _print_delta_vs_db(conn, records, prospects)
 
         if not apply:
             # Sample: top-5 fit scores across all pairs
