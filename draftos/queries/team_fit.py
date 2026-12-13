@@ -132,7 +132,7 @@ def get_team_fit_context(
                 development_timeline, risk_tolerance,
                 primary_offense_family, primary_defense_family,
                 coverage_bias, man_rate_tolerance,
-                premium_needs_json, depth_chart_pressure_json,
+                premium_needs_json, secondary_needs_json, depth_chart_pressure_json,
                 draft_capital_json, notes
             FROM team_draft_context
             WHERE season_id = ? AND team_id = ? AND is_active = 1
@@ -151,6 +151,7 @@ def get_team_fit_context(
             "coverage_bias":         row["coverage_bias"],
             "man_rate_tolerance":    row["man_rate_tolerance"],
             "premium_needs":         _loads(row["premium_needs_json"], []),
+            "secondary_needs":       _loads(row["secondary_needs_json"], []),
             "depth_chart_pressure":  _loads(row["depth_chart_pressure_json"], {}),
             "draft_capital":         _loads(row["draft_capital_json"], {}),
             "notes":                 row["notes"],

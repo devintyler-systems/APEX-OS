@@ -6,6 +6,12 @@ from typing import Any
 
 PREMIUM_POSITIONS = {"QB", "CB", "EDGE", "OT", "S"}
 
+# Deployment adjustments (points on the 0-100 deployment scale).
+SECONDARY_NEED_BONUS = 4      # position listed in team secondary needs (premium need = +8)
+S4_ZONE_BONUS = 8             # S-4 Coverage Safety in a zone/quarters coverage family
+S4_LOW_MAN_BONUS = 4          # S-4 with low man-coverage rate
+S4_SINGLE_HIGH_PENALTY = 10   # S-4 with high man-coverage rate (single-high proxy)
+
 
 @dataclass
 class TeamFitResult:
@@ -110,6 +116,7 @@ def evaluate_team_fit(player_ctx: dict[str, Any], team_ctx: dict[str, Any], pick
     team_id = team_ctx.get("team_id") or ""
     team_name = team_ctx.get("team_name") or team_id
     needs = _safe_list(team_ctx.get("premium_needs"))
+    secondary_needs = _safe_list(team_ctx.get("secondary_needs"))
     depth = _safe_dict(team_ctx.get("depth_chart_pressure"))
     defense_family = team_ctx.get("primary_defense_family") or ""
     coverage_bias = team_ctx.get("coverage_bias") or ""
@@ -122,6 +129,8 @@ def evaluate_team_fit(player_ctx: dict[str, Any], team_ctx: dict[str, Any], pick
     deployment = 60
     if pos in needs:
         deployment += 8
+    elif pos in secondary_needs:
+        deployment += SECONDARY_NEED_BONUS
     if depth.get(pos) == "high":
         deployment += 10
     elif depth.get(pos) == "medium":
@@ -133,6 +142,18 @@ def evaluate_team_fit(player_ctx: dict[str, Any], team_ctx: dict[str, Any], pick
                 deployment += 12
         if man_tol == "high" and archetype.startswith("S-1"):
             deployment -= 6
+        if archetype.startswith("S-4"):
+            # S-4 Coverage Safety wins in condensed intermediate zones and loses
+            # when carried deep or isolated in single-high. No single-high trait
+            # exists in team context (S_SPLIT_FIELD_USAGE is ROTATION_HEAVY for
+            # 31/32 teams), so a high man-coverage rate is the single-high proxy:
+            # man-free/Cover-1 structures leave one deep safety.
+            if "zone" in coverage_bias or "quarters" in coverage_bias:
+                deployment += S4_ZONE_BONUS
+            if man_tol == "high":
+                deployment -= S4_SINGLE_HIGH_PENALTY
+            elif man_tol == "low":
+                deployment += S4_LOW_MAN_BONUS
 
     if pos == "CB":
         if "man" in coverage_bias and archetype.startswith("CB-3"):
@@ -176,6 +197,12 @@ def evaluate_team_fit(player_ctx: dict[str, Any], team_ctx: dict[str, Any], pick
             if depth.get(pos) == "high":
                 fm_suppressed.append(fm)
                 fm_risk -= 8
+            elif (pos == "S" and archetype.startswith("S-4") and man_tol != "high"
+                  and ("zone" in coverage_bias or "quarters" in coverage_bias)):
+                # S-4 role mismatch is the deep/single-high assignment; a zone
+                # family without a high man rate keeps him in his lane.
+                fm_suppressed.append(fm)
+                fm_risk -= 6
             else:
                 fm_activated.append(fm)
                 fm_risk += 10
@@ -225,6 +252,13 @@ def evaluate_team_fit(player_ctx: dict[str, Any], team_ctx: dict[str, Any], pick
 
     if pos in needs:
         why_for.append(f"{pos} is a declared premium need for this team.")
+    elif pos in secondary_needs:
+        why_for.append(f"{pos} is a declared secondary need for this team.")
+    if pos == "S" and archetype.startswith("S-4"):
+        if man_tol == "high":
+            why_against.append("High man-coverage rate exposes S-4 range in single-high looks.")
+        elif "zone" in coverage_bias or "quarters" in coverage_bias:
+            why_for.append("Zone coverage family keeps an S-4 in condensed intermediate zones.")
     if depth.get(pos) == "high":
         why_for.append("Depth chart creates a clean early role path.")
     if deployment >= 80:
