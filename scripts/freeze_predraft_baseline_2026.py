@@ -421,11 +421,14 @@ def verify(conn: sqlite3.Connection) -> list[str]:
         fails.append(f"apex rows {counts['apex_predraft_2026']} != meta {meta['apex_rows']}")
     if counts["consensus_predraft_2026"] != meta["consensus_rows"]:
         fails.append(f"consensus rows {counts['consensus_predraft_2026']} != meta {meta['consensus_rows']}")
+    # Every pick must join a pre-R1 consensus row. A pre-R1 APEX score is required for Rounds 1-2
+    # (all 63 were scored before R1); later rounds include players APEX never scored, so a missing
+    # score there is coverage, not a broken join (see apex_coverage()).
     picks, missing_apex, missing_cons = conn.execute(
-        "SELECT COUNT(*), SUM(predraft_apex_composite IS NULL), SUM(predraft_consensus_rank IS NULL) "
-        "FROM v_draft_audit_2026").fetchone()
+        "SELECT COUNT(*), SUM(predraft_apex_composite IS NULL AND pick_round <= 2), "
+        "SUM(predraft_consensus_rank IS NULL) FROM v_draft_audit_2026").fetchone()
     if missing_apex:
-        fails.append(f"{missing_apex} of {picks} picks have no pre-R1 {AUDIT_MODEL_VERSION} score")
+        fails.append(f"{missing_apex} Round 1-2 picks have no pre-R1 {AUDIT_MODEL_VERSION} score")
     if missing_cons:
         fails.append(f"{missing_cons} of {picks} picks have no pre-R1 consensus row")
     dupes = conn.execute(
@@ -438,6 +441,13 @@ def verify(conn: sqlite3.Connection) -> list[str]:
     if late:
         fails.append(f"{late} frozen apex rows at/after R1 start")
     return fails
+
+
+def apex_coverage(conn: sqlite3.Connection) -> tuple[int, int]:
+    """(picks with a pre-R1 APEX score, total picks) in v_draft_audit_2026. Read-only."""
+    scored, total = conn.execute(
+        "SELECT SUM(predraft_apex_composite IS NOT NULL), COUNT(*) FROM v_draft_audit_2026").fetchone()
+    return int(scored or 0), int(total or 0)
 
 
 # ---------------------------------------------------------------------------
