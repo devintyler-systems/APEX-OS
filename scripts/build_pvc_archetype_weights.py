@@ -201,6 +201,23 @@ if "EDGE-4" in edge_rows and "EDGE-2" in edge_rows:
             "manual calibration: clamped to EDGE-2 pending archetype contamination review"
         )
 
+# Pass D: CB/EDGE weight cap (codifies the 2026-04-23 hand edit, commit d2b01b2)
+# CB and EDGE archetype weights are capped at 1.0, and CB-3 is set to 1.0. Before Session 126
+# this lived only in the DB, so re-running this script silently restored CB-1 1.272,
+# CB-4 1.201, EDGE-1 1.13, EDGE-2/EDGE-4 1.011 and dropped CB-3 to 0.68.
+# The effective-PVC ceiling (engine.PVC_CEILING) also caps position_pvc * weight at 1.0.
+PREMIUM_WEIGHT_CAP = {"CB": 1.0, "EDGE": 1.0}
+MANUAL_WEIGHT_SET = {("CB", "CB-3"): 1.0}
+for row in output_rows:
+    key = (row["position_group"], row["archetype_code"])
+    cap = PREMIUM_WEIGHT_CAP.get(row["position_group"])
+    if key in MANUAL_WEIGHT_SET and row["weight"] != MANUAL_WEIGHT_SET[key]:
+        row["notes"].append(f"manual set: weight {row['weight']:.3f} -> {MANUAL_WEIGHT_SET[key]:.2f} (d2b01b2)")
+        row["weight"] = MANUAL_WEIGHT_SET[key]
+    elif cap is not None and row["weight"] > cap:
+        row["notes"].append(f"premium cap: weight {row['weight']:.3f} -> {cap:.2f} (d2b01b2)")
+        row["weight"] = cap
+
 # ---------------------------------------------------------------------------
 # 5) INSERT all rows
 # ---------------------------------------------------------------------------
