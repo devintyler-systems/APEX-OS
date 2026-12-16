@@ -4,7 +4,7 @@ APEX OS is a deterministic draft operating system that turns 16 ranking sources,
 
 ---
 
-Last Updated (UTC): 2026-12-16T03:22:40.345693+00:00
+Last Updated (UTC): 2026-12-16T04:26:16.588076+00:00
 
 ---
 
@@ -25,6 +25,75 @@ Last Updated (UTC): 2026-12-16T03:22:40.345693+00:00
 As of Session 101 (post-fix): DEDUP_GHOST and INACTIVE_SNAPSHOT passes complete. 304 MULTI_ACTIVE real-school clusters remain — require manual review before any further deactivation.
 
 ## Last Completed Milestone
+
+Session 126 close (identity merge of 38 duplicate active PIDs; pre-R1 baseline named the audit source;
+draft_results seeded R3-R7 (252 picks); effective PVC capped at 1.00; APEX v2.4 scorer merged and its
+migration 0063 applied. PRs #13, #14, #16, #17, #18, #19 merged.)
+
+Session 126 close:
+- DB writes: YES (canonical C:\DraftOS). Backups (data/exports/backups/):
+  merge_active_duplicate_pids_*, ghost_pid_remap_*, build_consensus (pre-rebuild),
+  draftos.sqlite.backup.seed_r3_r7_20261216T040245Z, draftos.sqlite.backup.apex_20261216T040909Z (v2.4),
+  draftos.sqlite.backup.pvc_ceiling_20261216T041933Z, draftos_20261216T042015Z_rebuild_team_fit.sqlite.
+- Migrations applied: 65 rows (0001-0063; prefix 0062 used twice). Next migration: 0064.
+  0063_apex_v24_reproducibility (other session, PR #18): pvc_position_versions, apex_prompt_texts,
+  apex_llm_calls (write-once), apex_scores provenance columns. DB 36,687,872 bytes, 67 tables.
+- Identity (scripts/merge_active_duplicate_pids_2026.py, analyst-run): 38 PIDs deactivated, 39
+  prospect_canonical_map rows, 39 override_log IDENTITY_MERGE. Active board 891 -> 853. Rule order:
+  sole v2.3 score > sole draft result > legacy map > source-position majority (>=2) > sole
+  consensus_master. Ghost 4486 Barion Brown -> 196 (LSU). Review list (untouched, doctor WARNs):
+  DJ Williams 523/4518, Jordan Hall 1037/2287, Noah Avinger 2494/3946.
+- Consensus rebuilt: 772 active rows, avg 6.81 sources, 137 single-source. Top 100 unchanged.
+  prospect_canonical_map 451 rows (68 legacy, 344 mapper, 39 merge).
+- Audit baseline decision: 0062_predraft_baseline_2026 (apex_predraft_2026 / consensus_predraft_2026 /
+  v_draft_audit_2026) is authoritative. prospect_consensus_benchmarks was built 2026-04-24T14:07Z,
+  ~14h after R1 began; it equals draft_results.consensus_rank_at_draft on 63/63 picks (an R2 board).
+- draft_results: +189 rows (picks 64-257, scripts/seed_draft_results_r3_r7_2026.py, Wikipedia
+  wikitext sha256 eef49bed...). 252 rows: R1 32, R2 32, R3 36, R4 40, R5 41, R6 34, R7 37.
+  5 picks have no prospect row (203 CJ Williams, 233 Zach Durfee, 240 Parker Hughes, 251 Uar Bernard,
+  255 Michael Dansby). New rows leave the at-draft columns NULL by design. Doctor: 252/252 joined to
+  pre-R1 consensus, 204/252 have a pre-R1 APEX score (APEX required for R1-R2 only).
+- Grade vs pre-R1 baseline (Spearman vs actual pick): R1-R2 consensus 0.732, APEX raw 0.633,
+  composite 0.448; full 252 consensus 0.707, raw 0.533, composite 0.454. draft_results.apex_score_at_draft
+  (R1-R2) correlates 0.288: mostly post-R1 rescores, do not use for grading.
+- PVC ceiling: draftos/apex/engine.py PVC_CEILING = 1.0 (get_archetype_pvc capped);
+  build_pvc_archetype_weights.py Pass D codifies the d2b01b2 CB/EDGE hand cap (rebuild reproduces
+  65/65 rows). scripts/apply_pvc_ceiling_2026.py: 31 apex_v2.3 rows pvc>1 -> 1.0, 15 tier changes,
+  3 analyst capital ranges kept, 31 override_log PVC_CEILING. Max v2.3 composite 113.4 -> 90.1.
+  Tiers (269 active): ELITE 2 (Styles 90.1, Mendoza 87.2) | DAY1 33 | DAY2 93 | DAY3 90 | UDFA-P 47 | UDFA 4.
+  Divergence recomputed: ALIGNED 19 | APEX_HIGH 123 | APEX_LOW 52 | APEX_LOW_PVC_STRUCTURAL 75.
+  team_prospect_fit rebuilt: 8,608 rows (3,584 were already stale before the cap).
+- APEX v2.4 (other session, PR #18): run_apex_scoring_v24_2026.py, record-and-replay, composite =
+  raw x frozen position PVC (no archetype weights). 5 apex_v2.4 rows: Bailey 82.0, Hood 78.6,
+  Cisse 72.3, Simpson 70.6, Reese 61.8. These are POST-DRAFT scores: never use them for the audit.
+- override_log: 121 rows. Tests: 89+ passing (in-season suite needs polars). Doctor: PASSED.
+
+Key findings:
+- PVC: d2b01b2 (2026-04-23, after R1 began, no override_log) capped CB/EDGE weights in the DB only,
+  leaving WR-1 1.149 / ILB-2 1.103 above CB-1/EDGE-1 1.00. Pre-R1 baseline still carries the old
+  weights (Mendoza 115.0, Delane 109.5, Ponds 107.6, Muhammad 103.3, McCoy 102.5, Downs 100.2).
+- APEX composite trails consensus at predicting draft order mainly through PVC on RB/ILB/TE
+  (by design). Real premium-position misses: Ty Simpson QB (APEX #177 vs consensus #29),
+  Brandon Cisse CB, Colton Hood CB, Zion Young EDGE. APEX wins: Treydan Stukes, Cade Klubnik, Jude Bowry.
+- consensus_master_2026 (10x anchor) worsened draft prediction: 0.676 with it vs 0.732 without.
+
+Open findings (not fixed):
+- Eli Heidenreich (WR) scored as ILB-2 Coverage Eraser.
+- 26 stale divergence rows on inactive prospects (11 labelled 'APEX LOW' with a space).
+- Measurables on deactivated aliases were not moved to canonical PIDs.
+- consensus_master_2026 anchor weight needs a deliberate decision before 2027.
+- bigboard_2026 height_in scout notation: fix is now migration 0064 (0063 taken by v2.4).
+- GitHub Dependabot: 1 moderate alert (security/dependabot/1), not reviewed.
+- Carried: Bailey/Stroman unsourced v2.3 narrative; 60 unreviewed drafted Draft Cards; exporter
+  not in weekly run; run_apex_scoring_2026 imports anthropic at load.
+
+## Next Milestone
+
+Session 127: Push hide_drafted awareness into Draft Mode remaining board (carried from S124 plan).
+Off-board (drafted) prospects should be excluded from Best Available automatically.
+No DB changes.
+
+## Last Completed Milestone (previous)
 
 Session 125 close (CLAUDE.md synced to DB. perplexity_agg_2026 weighted T3 0.7. Migration 0062 + frozen
 pre-draft consensus benchmark. Ghost-PID source rankings credited to active twins via prospect_canonical_map;
@@ -72,13 +141,8 @@ Open findings (not fixed):
 - Carried from S124: bigboard_2026 height_in scout notation (migration 0063); Bailey/Stroman
   unsourced v2.3 narrative details; 60 unreviewed drafted Draft Cards; exporter not in weekly run.
 
-## Next Milestone
 
-Session 126: Push hide_drafted awareness into Draft Mode remaining board (carried from S124 plan).
-Off-board (drafted) prospects should be excluded from Best Available automatically.
-No DB changes.
-
-## Last Completed Milestone (previous)
+## Earlier Milestone (Session 124)
 
 Session 124 close (Lost-score restore + scorer force-delete fix. Team-fit full rewrite with S-4 rules. Draft Card exporter. PR #5 merged.)
 
@@ -172,7 +236,7 @@ Session 125: Push hide_drafted awareness into Draft Mode remaining board (carrie
 Off-board (drafted) prospects should be excluded from Best Available automatically.
 No DB changes.
 
-## Earlier Milestone (Session 123)
+## Earlier Milestone (Session 123) 
 
 Session 123 close (Big Board "Hide Drafted" toggle live. Styler row-muting removed.)
 

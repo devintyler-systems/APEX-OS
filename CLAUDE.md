@@ -77,20 +77,22 @@ retained for audit only. These rows NEVER appear in any active query. All downst
 
 **Never cite the raw `prospects` table row count as the prospect universe. That number is misleading.**
 
-The 2026 draft is complete. `draft_results` holds R1–R2 only (63 picks, migration 0061).
+The 2026 draft is complete. `draft_results` holds 252 of 257 picks (R1–R2 from migration 0061; R3–R7 seeded
+Session 126 by `scripts/seed_draft_results_r3_r7_2026.py`; 5 picks have no prospect row).
 
 ---
 
-## Current System State (Post-Session 125 identity merge, synced to DB 2026-12-16)
+## Current System State (Post-Session 126 PVC ceiling + v2.4 migration, synced to DB 2026-12-16)
 
-Authority note: these numbers were read from the committed DB on `main` (f776470). If they disagree with the DB
+Authority note: these numbers were read from the committed DB on `main` (aea3ab2). If they disagree with the DB
 you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update this section.
 
 ### Database
-- Size: ~35MB (36,372,480 bytes). 64 tables.
-- Migrations applied: 64 rows in `meta_migrations`, numbered 0001–0062. Prefixes 0002–0005, 0008, 0009, 0049 and
+- Size: ~35MB (36,687,872 bytes). 67 tables.
+- Migrations applied: 65 rows in `meta_migrations`, numbered 0001–0063. Prefixes 0002–0005, 0008, 0009, 0049 and
   0062 are each used by more than one migration (`0062_consensus_benchmarks`, `0062_predraft_baseline_2026`).
-  **Next migration: 0063.** Two sessions have written to this repo concurrently — pull before adding one.
+  `0063_apex_v24_reproducibility` adds `pvc_position_versions`, `apex_prompt_texts`, `apex_llm_calls` (write-once)
+  and provenance columns on `apex_scores`. **Next migration: 0064.** Two sessions have written to this repo concurrently — pull before adding one.
 - **Post-draft audit baseline = `0062_predraft_baseline_2026` (authoritative).** Write-once tables
   `predraft_baseline_meta_2026`, `apex_predraft_2026` (358 rows, all model versions) and `consensus_predraft_2026`
   (997 rows), copied from the DB at commit 9d699b7 (blob hash pinned), every row before Round 1 started
@@ -163,21 +165,30 @@ you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update th
 - Latest board snapshot: snapshot_id=7 (2026-04-21, "Pre-Draft S93 2026"), 989 rows.
 
 ### APEX Engine
-- Version: `apex_v2.3` (MODEL_VERSION in run_apex_scoring_2026.py). Scoring calls `claude-sonnet-4-20250514`.
-- `apex_scores` rows: apex_v2.3=277, apex_v2.2=60 (v2.2 rows retained as draft-night history for some prospects).
+- Version: `apex_v2.3` (MODEL_VERSION in run_apex_scoring_2026.py) is the live board. Scoring calls `claude-sonnet-4-20250514`.
+- `apex_scores` rows: apex_v2.3=277, apex_v2.2=60 (draft-night history), apex_v2.4=5.
+- **APEX v2.4** (`scripts/run_apex_scoring_v24_2026.py`, migration 0063): record-and-replay (a re-run with identical
+  inputs replays the stored response, no API call); composite = raw × frozen position PVC from
+  `pvc_position_versions` (`pvc_pos_v2.4`, no archetype weights). 5 rows so far (Bailey, Hood, Cisse, Simpson,
+  Reese) — all post-draft: never use v2.4 rows for the 2026 audit.
 - **Active board: 269 v2.3 scores** (is_active=1, is_calibration_artifact=0), incl. 8 restored Session 124
   (scripts/restore_lost_apex_scores_2026.py, logged in override_log as RESTORE).
 - **Canonical tier labels: ELITE (≥85), DAY1 (≥70), DAY2 (≥55), DAY3 (≥40), UDFA-P (≥28), UDFA (<28)** — `TIER_THRESHOLDS` in `draftos/apex/engine.py`.
-- Tier dist (269): ELITE=6, DAY1=38, DAY2=86, DAY3=88, UDFA-P=47, UDFA=4.
+- Tier dist (269, after the PVC ceiling): ELITE=2 (Styles 90.1, Mendoza 87.2), DAY1=33, DAY2=93, DAY3=90, UDFA-P=47, UDFA=4.
 - Position mix (269): WR 40, EDGE 32, CB 31, IDL 27, OT 25, OG 24, ILB 23, S 19, RB 19, TE 18, QB 11.
 - PVC (`PVC_TABLE`): QB/CB/EDGE=1.00 | WR/OT/S/IDL/DT=0.90 | ILB/OLB/LB=0.85 | OG/TE/C/OL=0.80 | RB=0.70.
   Archetype-level overrides: `pvc_archetype_weights` (trusted=1 rows) via `get_archetype_pvc()`.
+  **Effective PVC is capped: `PVC_CEILING = 1.0` in engine.py** — `get_archetype_pvc` returns
+  min(position × archetype weight, 1.0), so no composite exceeds its raw score. Session 126 applied it to 31 stored
+  v2.3 rows (`scripts/apply_pvc_ceiling_2026.py`, override_log `PVC_CEILING`); max v2.3 composite 113.4 → 90.1.
+  `build_pvc_archetype_weights.py` Pass D codifies the CB/EDGE weight cap so a rebuild reproduces the live table.
+  The pre-R1 baseline keeps the old weights (composites up to 115.0) — it is a historical record.
 - Capital range: `derive_capital_range(apex_composite)` in engine.py (single source of truth since Session 124).
   ≥85 R1 1-10 | ≥80 R1 11-32 | ≥74 R2 Top | ≥68 R2 Mid–R3 Top | ≥62 R3 | ≥56 R4 | ≥50 R5–R6 | else R7–UDFA.
   ARCHETYPE_OVERRIDES `override_capital` takes priority.
-- Divergence: rank-relative (`consensus_rank` vs `apex_ovr_rank`). Recomputed Session 125 against the rebuilt
-  consensus. Dist (269 active): ALIGNED=26, APEX_HIGH=115, APEX_LOW=55, APEX_LOW_PVC_STRUCTURAL=73
-  (was 20/201/21/27 — ~86 old APEX_HIGH flags were consensus undercounting from ghost-split rankings).
+- Divergence: rank-relative (`consensus_rank` vs `apex_ovr_rank`). Recomputed Session 126 after the PVC ceiling.
+  Dist (269 active): ALIGNED=19, APEX_HIGH=123, APEX_LOW=52, APEX_LOW_PVC_STRUCTURAL=75
+  (S124 was 20/201/21/27 — ~86 old APEX_HIGH flags were consensus undercounting from ghost-split rankings).
   Rank deltas inflate below ~rank 250 (small score gaps = large rank gaps).
   26 v2.3 rows on inactive prospects were not recomputed; 11 carry the legacy label `APEX LOW` (space).
 - `--batch divergence` makes no API calls but `run_apex_scoring_2026.py` imports `anthropic` at load —
@@ -189,12 +200,15 @@ you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update th
   PIDs 230, 304, 313, 455, 1050 are inactive with no apex rows. Do NOT re-score calibration artifacts.
 
 ### Team Fit / Draft Outputs
-- `team_prospect_fit` (season_id=1): 8,608 rows = 269 prospects × 32 teams. Rebuilt Session 124 by
+- `team_prospect_fit` (season_id=1): 8,608 rows = 269 prospects × 32 teams. Rebuilt Session 126 (after the PVC ceiling) by
   `scripts/rebuild_team_fit_2026.py` (full DELETE + INSERT; refuses if an active prospect lacks a v2.3 score).
   Evaluator: `draftos/team_fitevaluator.py` (S-4 rules + secondary-need credit added Session 124).
-- `draft_results`: 63 rows (R1–R2), apex_score_at_draft coverage 63/63.
+- `draft_results`: 252 rows (R1 32, R2 32, R3 36, R4 40, R5 41, R6 34, R7 37). At-draft columns are NULL for R3–R7 by
+  design; the R1–R2 `apex_score_at_draft` values are mostly post-R1 rescores (Spearman 0.288) — grade from
+  `v_draft_audit_2026` only. Doctor: 252/252 joined to pre-R1 consensus, 204/252 have a pre-R1 APEX score.
+- Grade vs pre-R1 baseline (Spearman vs actual pick, 252 picks): consensus 0.707, APEX raw 0.533, composite 0.454.
 - `historical_comps`: 358 rows. `prospect_comps`: 5 rows (expansion still pending).
-- `override_log`: 51 rows.
+- `override_log`: 121 rows (IDENTITY_MERGE 39, PVC_CEILING 31, RESTORE 18, …).
 - Draft Cards: `scripts/export_draft_card_2026.py` (read-only, HTML to data/exports/draft_cards/, gitignored).
 
 ### Positional Archetype Libraries — All 13 Complete
@@ -305,13 +319,14 @@ APEX LOW on non-premium positions (ILB, OLB, OG, C, TE, RB) is structural PVC be
 
 ## Current Priorities (Ordered)
 
-Source of truth for the next milestone is STATE_SNAPSHOT.md `## Next Milestone`. As of Session 125:
+Source of truth for the next milestone is STATE_SNAPSHOT.md `## Next Milestone`. As of Session 126:
 
-1. **Session 126: Draft Mode hide_drafted** — exclude drafted prospects from Best Available automatically. No DB changes.
+1. **Session 127: Draft Mode hide_drafted** — exclude drafted prospects from Best Available automatically. No DB changes.
 2. **Post-draft audit framework** — APEX Framework Section 9. Grade against `v_draft_audit_2026`
-   (`scripts/grade_draft_vs_baseline_2026.py`). draft_results covers R1–R2 only (seed R3–R7).
+   (`scripts/grade_draft_vs_baseline_2026.py`). draft_results covers 252/257 picks. Review premium-position misses
+   (Ty Simpson, Brandon Cisse, Colton Hood, Zion Young) by mechanism; fix Eli Heidenreich (WR scored ILB-2).
 3. **Narrative integrity** — review APEX strengths/red_flags/signature_play for unverifiable facts before distributing Draft Cards.
-4. **bigboard_2026 height_in migration** (0063) — additive fix for scout-notation heights.
+4. **bigboard_2026 height_in migration** (0064) — additive fix for scout-notation heights.
 5. **prospect_comps expansion** — 5 rows today; seed from historical_comps (358) by mechanism.
 6. **Wire new layers into run_weekly_update.py** — team-fit rebuild, Draft Card export (production-ready definition).
 
