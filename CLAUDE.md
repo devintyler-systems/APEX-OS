@@ -87,8 +87,12 @@ you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update th
 
 ### Database
 - Size: ~31MB (32,395,264 bytes). 59 tables.
-- Migrations applied: 62 rows in `meta_migrations`, numbered 0001–0061. Prefixes 0002–0005, 0008, 0009 and 0049
-  are each used by more than one migration (e.g. `0049_bigboard_measurables`). **Next migration: 0062.**
+- Migrations applied: 63 rows in `meta_migrations`, numbered 0001–0062. Prefixes 0002–0005, 0008, 0009 and 0049
+  are each used by more than one migration (e.g. `0049_bigboard_measurables`). **Next migration: 0063.**
+- Consensus benchmark (migration 0062): `prospect_consensus_benchmarks` key `pre_draft_2026` = the 2026-04-24
+  pre-draft consensus, 1,041 rows (788 active, `active_rank` 1–788), frozen by
+  `scripts/freeze_consensus_benchmark_2026.py`. Write-once: triggers abort UPDATE/DELETE on it and on
+  `consensus_benchmark_meta`. The post-draft audit grades against this table, not the live consensus.
 - Doctor: PASSED (post-Session 124)
 - Git: branch=main
 
@@ -236,7 +240,8 @@ Conversation is last and lowest authority. Never infer system state from chat hi
   some 300-500 spots, e.g. Jalen Huskey #167 -> #677), most likely where source rankings still map to deactivated
   ghost PIDs. Rebuilding also rewrites the benchmark the post-draft audit grades against
   (draft_results.consensus_rank_at_draft is frozen; divergence_flags and the app read the live table).
-  Decide on freezing a pre-draft consensus snapshot before any rebuild.
+  The pre-draft board is now frozen in `prospect_consensus_benchmarks` (`pre_draft_2026`), so a rebuild no longer
+  loses it — but fix the ghost-PID source mappings first, or the rebuild bakes those drops into the live board.
 - **Lost-score incident (Session 124)** — commit 5ba5494's forced re-score dropped 8 active prospects' v2.3 rows;
   restored from commit 4365c83. The DB is git-tracked: `git show <commit>:data/edge/draftos.sqlite` recovers history.
 - **Unsourced APEX narrative details** — Bailey v2.3 (apex_id 793) "Red River Showdown"; Stroman v2.3 2024 Clemson game.
@@ -276,7 +281,7 @@ Source of truth for the next milestone is STATE_SNAPSHOT.md `## Next Milestone`.
 1. **Session 125: Draft Mode hide_drafted** — exclude drafted prospects from Best Available automatically. No DB changes.
 2. **Post-draft audit framework** — APEX Framework Section 9. Draft happened; draft_results covers R1–R2 only (seed R3–R7).
 3. **Narrative integrity** — review APEX strengths/red_flags/signature_play for unverifiable facts before distributing Draft Cards.
-4. **bigboard_2026 height_in migration** (0062) — additive fix for scout-notation heights.
+4. **bigboard_2026 height_in migration** (0063) — additive fix for scout-notation heights.
 5. **prospect_comps expansion** — 5 rows today; seed from historical_comps (358) by mechanism.
 6. **Wire new layers into run_weekly_update.py** — team-fit rebuild, Draft Card export (production-ready definition).
 
