@@ -62,6 +62,8 @@ SOURCE_WEIGHTS: Dict[str, float] = {
     "fantasypros_2026":     1.0,  # FantasyPros 2026 expert consensus composite. Top 100. Aggregator. Added Session 60.
     # Tier 3 — Added Session 60
     "drafttek_2026":        0.7,  # DraftTek 2026 big board. Top 500. Lower editorial authority. Added Session 60.
+    # Tier 3 — weighted Session 125 (was unlisted -> DEFAULT_WEIGHT 1.0 since Session 79)
+    "perplexity_agg_2026":  0.7,  # AI research aggregation, 5 prospects (ranks 1-5). Experimental; T3 per sources.notes.
     # Dominant anchor — Added Session 77
     "consensus_master_2026": 10.0,  # Authoritative pre-aggregated consensus. Added Session 77.
     # ngs_2026 is is_active=0 — model score, not a scout ranking. Stored but excluded from consensus.

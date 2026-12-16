@@ -115,8 +115,7 @@ you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update th
 | Anchor | consensus_master_2026 (source_id=35, Session 77, `consensusdatabase_4-23-26.csv`, 741 prospects) | 10.0x |
 | T1 | pff_2026, thedraftnetwork_2026, theringer_2026 | 1.3x |
 | T2 | nfldraftbuzz_2026_v2, cbssports_2026, espn_2026, nytimes_2026, pfsn_2026, jfosterfilm_2026, nflcom_2026, combine_ranks_2026, bleacherreport_2026, fantasypros_2026 | 1.0x |
-| T3 | bnbfootball_2026, tankathon_2026, drafttek_2026 | 0.7x |
-| Unweighted (default 1.0) | perplexity_agg_2026 (source_id=34, Session 79) — described as "T3 experimental pending formal weighting" but NOT in SOURCE_WEIGHTS, so it currently counts at 1.0x | 1.0x |
+| T3 | bnbfootball_2026, tankathon_2026, drafttek_2026, perplexity_agg_2026 (source_id=34, AI aggregation, 5 prospects; weighted 0.7 in code since Session 125 — stored consensus predates this) | 0.7x |
 | Inactive (model) | ngs_2026 (source_id=29) | — |
 | Inactive (decommissioned) | combine_2026 (source_id=31) → canonical combine_ranks_2026 | — |
 
@@ -230,7 +229,14 @@ Conversation is last and lowest authority. Never infer system state from chat hi
 - **LB ghost PID splits** — Root cause: early ingests labeled EDGE/QB players as LB → bootstrap LB PID → later correct-position PIDs. 6 cases consolidated Session 62 via consolidate_lb_ghost_pids_s62.py. If new coverage anomalies appear, check for ghost PID splits before acting on divergence signals.
 - **bigboard_2026 height_in** — stored as scout notation (6003), not inches. See Measurables Pipeline.
 - **Consensus rows on inactive PIDs** — 253 of 1,041 consensus rows belong to is_active=0 prospects. Always join active.
-- **perplexity_agg_2026 weight** — documented as T3 experimental but missing from SOURCE_WEIGHTS (counts at 1.0x).
+- **perplexity_agg_2026** — 5 prospects (ranks 1-5), so `1 - rank/max_rank` scores its #5 (Caleb Downs) as 0.
+  Weighted 0.7 in code (Session 125); a rebuild with 0.7 changes zero ranks vs 1.0 (scores only).
+- **Stored consensus = 2026-04-24 pre-draft build. Do not casually rebuild.** It predates the ghost-PID remediation
+  (5ba5494). A fresh rebuild today keeps the top 64 identical but moves 584 of 787 active prospects (median 1 spot,
+  some 300-500 spots, e.g. Jalen Huskey #167 -> #677), most likely where source rankings still map to deactivated
+  ghost PIDs. Rebuilding also rewrites the benchmark the post-draft audit grades against
+  (draft_results.consensus_rank_at_draft is frozen; divergence_flags and the app read the live table).
+  Decide on freezing a pre-draft consensus snapshot before any rebuild.
 - **Lost-score incident (Session 124)** — commit 5ba5494's forced re-score dropped 8 active prospects' v2.3 rows;
   restored from commit 4365c83. The DB is git-tracked: `git show <commit>:data/edge/draftos.sqlite` recovers history.
 - **Unsourced APEX narrative details** — Bailey v2.3 (apex_id 793) "Red River Showdown"; Stroman v2.3 2024 Clemson game.
