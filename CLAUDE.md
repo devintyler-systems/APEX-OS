@@ -67,9 +67,10 @@ Weekly orchestrator: `run_weekly_update.py` (19 steps). Universe apply runs as S
 ## Prospect Universe — CRITICAL
 
 **The universe CSV holds 861 prospects** (`data/universe/prospect_universe_2026.csv`, built from RAS ∪ jfosterfilm_2026).
-**The active board is 891 prospects** (`prospects.is_active=1, season_id=1`) after the April 2026 ghost-PID
-remediation (commit 5ba5494, scripts/remediate_ghost_pids_csv_sync.py, synced to `consensusdatabase_4-23-26.csv`). The 30-row gap
-vs. the universe CSV is not yet reconciled — cite 891 as the active board and 861 as the universe CSV, never the raw table.
+**The active board is 853 prospects** (`prospects.is_active=1, season_id=1`): 891 after the April 2026 ghost-PID
+remediation (commit 5ba5494), then 38 duplicate PIDs deactivated Session 125 by
+`scripts/merge_active_duplicate_pids_2026.py` (see Identity). Cite 853 as the active board and 861 as the universe
+CSV, never the raw table. The universe-CSV gap is not reconciled.
 
 The `prospects` table has 4,571 rows; everything with `is_active=0` is soft-deprecated garbage/ghost history
 retained for audit only. These rows NEVER appear in any active query. All downstream pipeline layers enforce `is_active=1`.
@@ -80,19 +81,27 @@ The 2026 draft is complete. `draft_results` holds R1–R2 only (63 picks, migrat
 
 ---
 
-## Current System State (Post-Session 125, synced to DB 2026-12-16)
+## Current System State (Post-Session 125 identity merge, synced to DB 2026-12-16)
 
 Authority note: these numbers were read from the committed DB on `main` (f776470). If they disagree with the DB
 you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update this section.
 
 ### Database
-- Size: ~31MB (32,989,184 bytes). 61 tables.
-- Migrations applied: 63 rows in `meta_migrations`, numbered 0001–0062. Prefixes 0002–0005, 0008, 0009 and 0049
-  are each used by more than one migration (e.g. `0049_bigboard_measurables`). **Next migration: 0063.**
-- Consensus benchmark (migration 0062): `prospect_consensus_benchmarks` key `pre_draft_2026` = the 2026-04-24
-  pre-draft consensus, 1,041 rows (788 active, `active_rank` 1–788), frozen by
-  `scripts/freeze_consensus_benchmark_2026.py`. Write-once: triggers abort UPDATE/DELETE on it and on
-  `consensus_benchmark_meta`. The post-draft audit grades against this table, not the live consensus.
+- Size: ~35MB (36,372,480 bytes). 64 tables.
+- Migrations applied: 64 rows in `meta_migrations`, numbered 0001–0062. Prefixes 0002–0005, 0008, 0009, 0049 and
+  0062 are each used by more than one migration (`0062_consensus_benchmarks`, `0062_predraft_baseline_2026`).
+  **Next migration: 0063.** Two sessions have written to this repo concurrently — pull before adding one.
+- **Post-draft audit baseline = `0062_predraft_baseline_2026` (authoritative).** Write-once tables
+  `predraft_baseline_meta_2026`, `apex_predraft_2026` (358 rows, all model versions) and `consensus_predraft_2026`
+  (997 rows), copied from the DB at commit 9d699b7 (blob hash pinned), every row before Round 1 started
+  (2026-04-24T00:00Z). Ghost rows map to today's active PID. `v_draft_audit_2026` joins all 63 picks to their pre-R1
+  v2.3 score + consensus rank. Frozen by `scripts/freeze_predraft_baseline_2026.py`; graded read-only by
+  `scripts/grade_draft_vs_baseline_2026.py`; doctor fails if any pick loses its join.
+- `0062_consensus_benchmarks` / `prospect_consensus_benchmarks` (`pre_draft_2026`, 1,041 rows) is **NOT a pre-draft
+  board**: it froze the consensus built 2026-04-24T14:07Z, ~14h after Round 1 began, and is the only build with
+  consensus_master_2026 (ingested 04-24T08:07Z, ranking_date 04-23). It equals `draft_results.consensus_rank_at_draft`
+  on 63/63 picks, so it is the record of what the board said at R2, not before R1. Keep it (write-once, additive);
+  use it only as a with-anchor comparison. Spearman vs actual pick: pre-R1 0.732, this build 0.676.
 - Doctor: PASSED (post-Session 125)
 - Git: branch=main
 
@@ -132,19 +141,24 @@ you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update th
 - combine_2026 DECOMMISSIONED Session 69. ingest_combine_2026.py prints a decommission message and exits.
 
 ### Consensus
-- `prospect_consensus_rankings` (season_id=1): **794 rows, all active prospects** — rebuilt Session 125
-  (2026-12-16T03:03:57Z). Still join `prospects.is_active=1` in queries.
+- `prospect_consensus_rankings` (season_id=1): **772 rows, all active prospects** — rebuilt Session 125 after the
+  identity merge. Still join `prospects.is_active=1` in queries.
 - Top 5: #1 Fernando Mendoza (QB) | #2 Arvell Reese (ILB) | #3 Caleb Downs (S) | #4 Jeremiyah Love (RB) |
   #5 David Bailey (EDGE).
-- Coverage: avg 6.62 sources/prospect (5.32 in the 4/24 build); 164 single-source rows (was 177).
+- Coverage: avg 6.81 sources/prospect (5.32 in the 4/24 build); 137 single-source rows (was 177).
   Spearman vs consensus_master_2026 = 0.98 (4/24 build 0.90).
 - **Ghost-PID resolution:** `fetch_prospect_ranks` resolves INACTIVE mapped PIDs through `prospect_canonical_map`
   (alias -> canonical) before the active filter; active PIDs are never redirected; one vote per source (best rank).
-  `prospect_canonical_map` (season 1): 418 rows, 342 written Session 125 by
-  `scripts/map_ghost_pids_to_canonical_2026.py` (ghost -> single active twin by name_key + school;
-  run_weekly_update.py step 4b). 1,080 ranking rows are credited this way.
-- **Pre-draft board** lives in `prospect_consensus_benchmarks` (`pre_draft_2026`, 1,041 rows, write-once).
-  The post-draft audit grades there, never against the live table.
+  `prospect_canonical_map` (season 1): 451 rows — 68 legacy, 344 from `scripts/map_ghost_pids_to_canonical_2026.py`
+  (ghost -> single active twin by name_key + school; run_weekly_update.py step 4b) and 39 from the identity merge.
+  1,129 ranking rows are credited this way.
+- **Identity (Session 125):** `scripts/merge_active_duplicate_pids_2026.py` merges players with >1 ACTIVE PID
+  (mostly bogus catch-all "LB" PIDs): canonical = sole v2.3 score > sole draft result > legacy canonical map >
+  source-position majority (>=2 rows) > sole consensus_master coverage; alias deactivated + mapped +
+  `override_log` `IDENTITY_MERGE`. Never drops a scored/drafted alias. Analyst-run (not in the weekly run);
+  doctor WARNs on any name_key with >1 active PID. Measurables on deactivated aliases were not moved.
+- **Pre-draft board for the audit** is `apex_predraft_2026` / `consensus_predraft_2026` via `v_draft_audit_2026`,
+  never the live table and never `prospect_consensus_benchmarks` (built after R1 began — see Database).
 - Build method: full DELETE + INSERT per season on each rebuild. Safe — consensus is derived data.
 - Latest board snapshot: snapshot_id=7 (2026-04-21, "Pre-Draft S93 2026"), 989 rows.
 
@@ -251,11 +265,12 @@ Conversation is last and lowest authority. Never infer system state from chat hi
   Weighted 0.7 in code (Session 125); a rebuild with 0.7 changes zero ranks vs 1.0 (scores only).
 - **Ghost-split pre-draft board (Session 125 finding)** — ghost cleanups deactivated PIDs without re-pointing
   `source_player_map`, so rankings on ghosts were dropped. Fixed via `prospect_canonical_map` + consensus resolution
-  (see Consensus). The frozen 4/24 benchmark still reflects the split (e.g. Cade Klubnik #440 on 3 sources; #136 on
-  12 after the fix): it is the faithful draft-night record, not a clean consensus. Factor that into audit grading.
+  (see Consensus). Both frozen boards still reflect the split (e.g. Cade Klubnik #440 on 3 sources in the 4/24
+  build; #136 on 12 after the fix): they record what the board said, not a clean consensus. Factor that into grading.
   Rebuilding consensus is safe again; rerun `--batch divergence` after any rebuild.
-- **Ghosts the mapper skips (need analyst review)** — Jonre Reed (2809 -> 3311 LB / 4261 OL), Jack Strand
-  (4494 -> 1197 LB / 4296 QB), Barion Brown (4486 "Miami" vs 196 LSU).
+- **Duplicates left for analyst review** — DJ Williams (523 LB / 4518 QB; sources say RB), Jordan Hall
+  (1037 OL / 2287 LB; sources say DL), Noah Avinger (2494 CB / 3946 S; one source row). Doctor WARNs on these.
+  The Session 125 skips (J'Onre Reed, Jack Strand, Barion Brown) are resolved.
 - **Lost-score incident (Session 124)** — commit 5ba5494's forced re-score dropped 8 active prospects' v2.3 rows;
   restored from commit 4365c83. The DB is git-tracked: `git show <commit>:data/edge/draftos.sqlite` recovers history.
 - **Unsourced APEX narrative details** — Bailey v2.3 (apex_id 793) "Red River Showdown"; Stroman v2.3 2024 Clemson game.
@@ -293,7 +308,8 @@ APEX LOW on non-premium positions (ILB, OLB, OG, C, TE, RB) is structural PVC be
 Source of truth for the next milestone is STATE_SNAPSHOT.md `## Next Milestone`. As of Session 125:
 
 1. **Session 126: Draft Mode hide_drafted** — exclude drafted prospects from Best Available automatically. No DB changes.
-2. **Post-draft audit framework** — APEX Framework Section 9. Draft happened; draft_results covers R1–R2 only (seed R3–R7).
+2. **Post-draft audit framework** — APEX Framework Section 9. Grade against `v_draft_audit_2026`
+   (`scripts/grade_draft_vs_baseline_2026.py`). draft_results covers R1–R2 only (seed R3–R7).
 3. **Narrative integrity** — review APEX strengths/red_flags/signature_play for unverifiable facts before distributing Draft Cards.
 4. **bigboard_2026 height_in migration** (0063) — additive fix for scout-notation heights.
 5. **prospect_comps expansion** — 5 rows today; seed from historical_comps (358) by mechanism.
@@ -381,7 +397,7 @@ A feature is production-ready only when ALL of the following are true:
 - Include UI logic in engine scripts
 - Provide partial file edits or diffs as the final deliverable
 - Treat all `is_active` sources as distinct — always check `source_canonical_map`
-- Cite the raw `prospects` table row count as the prospect universe (includes soft-deprecated garbage rows — the universe CSV is 861; the active board is 891)
+- Cite the raw `prospects` table row count as the prospect universe (includes soft-deprecated garbage rows — the universe CSV is 861; the active board is 853)
 - Continue development after `"Initiate DraftOS Session Close."` is triggered
 - Infer system state from conversation history instead of artifacts
 - Score comps by optics instead of mechanism
