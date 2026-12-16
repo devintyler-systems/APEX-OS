@@ -44,9 +44,11 @@ def upsert_apex_score(
     apex_tier:      str,
     pvc:            float,
     ras_score:      float | None = None,
+    commit:         bool = True,
 ) -> None:
     """
     INSERT OR REPLACE into apex_scores.
+    commit=False leaves the write in the caller's open transaction.
     Idempotent via UNIQUE(prospect_id, season_id, model_version).
 
     apex_data: parsed JSON dict returned by Claude.
@@ -154,7 +156,49 @@ def upsert_apex_score(
             apex_data.get("translation_risk"),
         ),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
+
+
+def upsert_apex_score_v24(
+    conn,
+    *,
+    prospect_id:     int,
+    season_id:       int,
+    model_version:   str,
+    apex_data:       dict,
+    apex_composite:  float,
+    apex_tier:       str,
+    pvc:             float,
+    ras_score:       float | None,
+    llm_call_id:     int,
+    weights_version: str,
+    scorer_version:  str,
+) -> None:
+    """
+    v2.4 write: the score row and its provenance (llm_call_id, weights_version,
+    scorer_version, migration 0063) in one transaction. The caller commits.
+    """
+    upsert_apex_score(
+        conn,
+        prospect_id=prospect_id,
+        season_id=season_id,
+        model_version=model_version,
+        apex_data=apex_data,
+        apex_composite=apex_composite,
+        apex_tier=apex_tier,
+        pvc=pvc,
+        ras_score=ras_score,
+        commit=False,
+    )
+    conn.execute(
+        """
+        UPDATE apex_scores
+        SET llm_call_id = ?, weights_version = ?, scorer_version = ?
+        WHERE prospect_id = ? AND season_id = ? AND model_version = ?
+        """,
+        (llm_call_id, weights_version, scorer_version, prospect_id, season_id, model_version),
+    )
 
 
 def upsert_divergence_flag(

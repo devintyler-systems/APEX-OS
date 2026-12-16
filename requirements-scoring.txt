@@ -1,0 +1,2 @@
+anthropic>=2.21
+python-dotenv
