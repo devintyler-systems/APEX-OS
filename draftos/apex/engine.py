@@ -7,6 +7,7 @@ Functions:
   get_archetype_weight(conn, position_group, archetype_code) -> float
   get_archetype_pvc(conn, position_group, archetype_code) -> float
   compute_apex_composite(raw_score, position_group) -> float
+  get_versioned_pvc(conn, weights_version, position) -> float   (v2.4, frozen table)
   compute_apex_tier(apex_composite) -> str
   derive_capital_range(apex_composite) -> str
   compute_divergence(apex_composite, consensus_rank, apex_tier, consensus_tier) -> dict
@@ -101,6 +102,25 @@ def compute_apex_composite(raw_score: float, position_group: str) -> float:
     """
     pvc = get_pvc(position_group)
     return round(raw_score * pvc, 1)
+
+
+class UnknownPVCPosition(LookupError):
+    """Raised when a frozen PVC version has no row for a position (no silent default)."""
+
+
+def get_versioned_pvc(conn, weights_version: str, position: str) -> float:
+    """
+    v2.4: position PVC from the frozen pvc_position_versions table (migration 0063).
+    Archetype weights are not applied. Raises UnknownPVCPosition instead of falling
+    back to a default, so a new position cannot silently get the wrong coefficient.
+    """
+    row = conn.execute(
+        "SELECT pvc FROM pvc_position_versions WHERE weights_version = ? AND position = ?",
+        (weights_version, (position or "").upper().strip()),
+    ).fetchone()
+    if row is None:
+        raise UnknownPVCPosition(f"{weights_version} has no PVC for position {position!r}")
+    return float(row[0])
 
 
 def compute_apex_tier(apex_composite: float) -> str:

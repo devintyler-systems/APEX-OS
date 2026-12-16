@@ -346,6 +346,32 @@ def main() -> None:
             print(f"predraft baseline: OK ({n}/{n} picks joined to pre-R1 consensus; "
                   f"{scored}/{n} have a pre-R1 APEX score)")
 
+        # MS-3: apex_v2.4 provenance (migration 0063). SQL only; the full
+        # replay check is: python -m scripts.run_apex_scoring_v24_2026 --verify
+        has_calls = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='apex_llm_calls'").fetchone()
+        if not has_calls:
+            print("apex v2.4: migration 0063 not applied")
+        else:
+            v24 = conn.execute(
+                """
+                SELECT COUNT(*),
+                       SUM(a.llm_call_id IS NULL OR a.weights_version IS NULL
+                           OR a.scorer_version IS NULL),
+                       SUM(a.apex_composite > 100),
+                       SUM(a.llm_call_id IS NOT NULL AND c.call_id IS NULL)
+                FROM apex_scores a
+                LEFT JOIN apex_llm_calls c ON c.call_id = a.llm_call_id
+                WHERE a.season_id = 1 AND a.model_version = 'apex_v2.4'
+                """).fetchone()
+            n24, no_prov, over100, orphan = (v or 0 for v in v24)
+            if no_prov or over100 or orphan:
+                raise SystemExit(
+                    f"FAIL [apex-v2.4]: {no_prov} rows without provenance, "
+                    f"{over100} composites > 100, {orphan} orphan llm_call_ids")
+            n_calls = conn.execute("SELECT COUNT(*) FROM apex_llm_calls").fetchone()[0]
+            print(f"apex v2.4: OK ({n24} rows, {n_calls} recorded calls, all with provenance)")
+
     print("OK: doctor checks passed")
 
 
