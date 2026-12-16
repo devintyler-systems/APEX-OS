@@ -79,12 +79,19 @@ def get_archetype_weight(conn, position_group: str, archetype_code: str) -> floa
     return row[0] if row else 1.0
 
 
+# Effective PVC ceiling (Session 126). Archetype weights run 0.6-1.4, so position_pvc *
+# weight could exceed 1.0 and push apex_composite past 100 (QB-1 1.301, S-1 1.1835,
+# WR-1 1.1493, ILB-2 1.1033), letting non-premium archetypes outrank CB/EDGE (capped at
+# 1.0). Capping the product keeps apex_composite on the documented 0-100 scale.
+PVC_CEILING: float = 1.0
+
+
 def get_archetype_pvc(conn, position_group: str, archetype_code: str) -> float:
-    """Return position_pvc * archetype_weight, rounded to 4 decimal places.
+    """Return min(position_pvc * archetype_weight, PVC_CEILING), rounded to 4 decimals.
     Falls back to position_pvc alone if no trusted archetype row exists."""
     position_pvc = get_pvc(position_group)
     archetype_weight = get_archetype_weight(conn, position_group, archetype_code)
-    return round(position_pvc * archetype_weight, 4)
+    return min(round(position_pvc * archetype_weight, 4), PVC_CEILING)
 
 
 def compute_apex_composite(raw_score: float, position_group: str) -> float:
