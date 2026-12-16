@@ -341,8 +341,10 @@ def main() -> None:
             fails = _verify_baseline(conn)
             if fails:
                 raise SystemExit(f"FAIL [predraft-baseline]: {'; '.join(fails)}")
-            n = conn.execute("SELECT COUNT(*) FROM v_draft_audit_2026").fetchone()[0]
-            print(f"predraft baseline: OK ({n}/{n} picks joined to frozen pre-R1 scores)")
+            from scripts.freeze_predraft_baseline_2026 import apex_coverage as _apex_coverage
+            scored, n = _apex_coverage(conn)
+            print(f"predraft baseline: OK ({n}/{n} picks joined to pre-R1 consensus; "
+                  f"{scored}/{n} have a pre-R1 APEX score)")
 
         # MS-3: apex_v2.4 provenance (migration 0063). SQL only; the full
         # replay check is: python -m scripts.run_apex_scoring_v24_2026 --verify
