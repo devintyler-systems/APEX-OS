@@ -301,6 +301,29 @@ def main() -> None:
 
         print(f"identity-hygiene: OK (0 (display_name, position_group) pairs with multiple active pids)")
 
+    # -----------------------------------------------------------------------
+    # Pre-draft baseline (MS-1, Session 125, migration 0062)
+    # Not frozen yet -> informational. Frozen -> every draft_results pick must
+    # join to a pre-R1 v2.3 score and consensus row, counts must match meta.
+    # -----------------------------------------------------------------------
+    with connect() as conn:
+        conn.row_factory = __import__("sqlite3").Row
+        has_meta = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='predraft_baseline_meta_2026'"
+        ).fetchone()
+        frozen = has_meta and conn.execute(
+            "SELECT 1 FROM predraft_baseline_meta_2026 WHERE season_id=1").fetchone()
+        if not frozen:
+            print("predraft baseline: NOT FROZEN "
+                  "(run: python -m scripts.freeze_predraft_baseline_2026 --apply 1)")
+        else:
+            from scripts.freeze_predraft_baseline_2026 import verify as _verify_baseline
+            fails = _verify_baseline(conn)
+            if fails:
+                raise SystemExit(f"FAIL [predraft-baseline]: {'; '.join(fails)}")
+            n = conn.execute("SELECT COUNT(*) FROM v_draft_audit_2026").fetchone()[0]
+            print(f"predraft baseline: OK ({n}/{n} picks joined to frozen pre-R1 scores)")
+
     print("OK: doctor checks passed")
 
 
