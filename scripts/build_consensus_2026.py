@@ -112,76 +112,97 @@ def active_sources(conn) -> List[Dict]:
     return [dict(r) for r in rows]
 
 
+def load_prospect_canonical_map(conn, season_id: int) -> Dict[int, int]:
+    """prospect_id -> canonical_prospect_id from prospect_canonical_map (empty if the table is absent)."""
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prospect_canonical_map'"
+    ).fetchone():
+        return {}
+    rows = conn.execute(
+        "SELECT prospect_id, canonical_prospect_id FROM prospect_canonical_map WHERE season_id=?",
+        (season_id,),
+    ).fetchall()
+    return {int(r[0]): int(r[1]) for r in rows}
+
+
+def resolve_canonical(pid: int, pcm: Dict[int, int], max_hops: int = 5) -> int:
+    """Follow prospect_canonical_map alias -> canonical links (cycle-safe, bounded)."""
+    seen = {pid}
+    for _ in range(max_hops):
+        nxt = pcm.get(pid)
+        if nxt is None or nxt in seen:
+            break
+        seen.add(nxt)
+        pid = nxt
+    return pid
+
+
 def fetch_prospect_ranks(conn, season_id: int) -> Dict[int, List[Tuple[int, int]]]:
     """
     Returns: prospect_id -> list[(source_id, overall_rank)] for each active source's latest ranking_date.
-    Filters to is_active=1 prospects when the column exists.
+
+    Identity resolution (Session 125): source_player_map rows can still point at ghost PIDs that a
+    cleanup deactivated without re-pointing their rankings. Each mapped prospect_id that is INACTIVE is
+    resolved through prospect_canonical_map (alias -> canonical) before the is_active=1 filter, so a
+    ghost's rankings count for its active canonical PID. Active PIDs are never redirected. If one prospect ends up with two ranks from the same source,
+    the best (lowest) rank is kept — one vote per source.
     """
     use_src_active = sources_has_is_active(conn)
     use_pro_active = prospects_has_is_active(conn)
 
-    if use_src_active and use_pro_active:
-        sql = """
-        SELECT
-          m.prospect_id,
-          sr.source_id,
-          sr.overall_rank
-        FROM source_rankings sr
-        JOIN sources s ON s.source_id = sr.source_id
-        JOIN source_player_map m ON m.source_player_id = sr.source_player_id
-        JOIN prospects p ON p.prospect_id = m.prospect_id
-          AND p.season_id = sr.season_id
-          AND p.is_active = 1
-        WHERE sr.season_id = ?
-          AND s.is_active = 1
-          AND sr.overall_rank IS NOT NULL
-          AND sr.ranking_date = (
-            SELECT MAX(ranking_date)
-            FROM source_rankings sr2
-            WHERE sr2.source_id = sr.source_id
-              AND sr2.season_id = sr.season_id
-          )
-        """
-    elif use_src_active:
-        sql = """
-        SELECT
-          m.prospect_id,
-          sr.source_id,
-          sr.overall_rank
-        FROM source_rankings sr
-        JOIN sources s ON s.source_id = sr.source_id
-        JOIN source_player_map m ON m.source_player_id = sr.source_player_id
-        WHERE sr.season_id = ?
-          AND s.is_active = 1
-          AND sr.overall_rank IS NOT NULL
-          AND sr.ranking_date = (
-            SELECT MAX(ranking_date)
-            FROM source_rankings sr2
-            WHERE sr2.source_id = sr.source_id
-              AND sr2.season_id = sr.season_id
-          )
-        """
-    else:
-        sql = """
-        SELECT
-          m.prospect_id,
-          sr.source_id,
-          sr.overall_rank
-        FROM source_rankings sr
-        JOIN source_player_map m ON m.source_player_id = sr.source_player_id
-        WHERE sr.season_id = ?
-          AND sr.overall_rank IS NOT NULL
-          AND sr.ranking_date = (
-            SELECT MAX(ranking_date)
-            FROM source_rankings sr2
-            WHERE sr2.source_id = sr.source_id
-              AND sr2.season_id = sr.season_id
-          )
-        """
+    src_filter = "AND s.is_active = 1" if use_src_active else ""
+    sql = f"""
+    SELECT
+      m.prospect_id,
+      sr.source_id,
+      sr.overall_rank
+    FROM source_rankings sr
+    JOIN sources s ON s.source_id = sr.source_id
+    JOIN source_player_map m ON m.source_player_id = sr.source_player_id
+    WHERE sr.season_id = ?
+      {src_filter}
+      AND sr.overall_rank IS NOT NULL
+      AND sr.ranking_date = (
+        SELECT MAX(ranking_date)
+        FROM source_rankings sr2
+        WHERE sr2.source_id = sr.source_id
+          AND sr2.season_id = sr.season_id
+      )
+    """
     rows = conn.execute(sql, (season_id,)).fetchall()
-    out: Dict[int, List[Tuple[int, int]]] = {}
+
+    pcm = load_prospect_canonical_map(conn, season_id)
+    if use_pro_active:
+        active = {
+            int(r[0]) for r in conn.execute(
+                "SELECT prospect_id FROM prospects WHERE season_id=? AND is_active=1", (season_id,)
+            ).fetchall()
+        }
+    else:
+        active = None
+
+    best: Dict[Tuple[int, int], int] = {}
+    rescued = 0
     for r in rows:
-        out.setdefault(int(r["prospect_id"]), []).append((int(r["source_id"]), int(r["overall_rank"])))
+        raw_pid = int(r["prospect_id"])
+        # Only inactive (ghost) PIDs are redirected. An active PID keeps its own rankings even if a
+        # legacy canonical-map row names it as an alias (some point active -> inactive or active -> active).
+        pid = raw_pid if (active is None or raw_pid in active) else resolve_canonical(raw_pid, pcm)
+        if active is not None and pid not in active:
+            continue
+        if pid != raw_pid:
+            rescued += 1
+        key = (pid, int(r["source_id"]))
+        rk = int(r["overall_rank"])
+        if key not in best or rk < best[key]:
+            best[key] = rk
+
+    if rescued:
+        print(f"Canonical-map resolution: {rescued} ranking rows credited to their canonical PID")
+
+    out: Dict[int, List[Tuple[int, int]]] = {}
+    for (pid, sid), rk in sorted(best.items()):
+        out.setdefault(pid, []).append((sid, rk))
     return out
 
 

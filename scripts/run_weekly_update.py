@@ -102,6 +102,10 @@ def main() -> None:
         raise SystemExit(f"FAIL: expected canonicalization script not found: scripts/patch_source_canonicalization_{season}.py")
     run(pymod(canon_mod, "--apply", "1"))
 
+    # 4b) GHOST-PID CANONICAL MAP (WRITE, additive) — point deactivated ghost PIDs at their single
+    # active twin in prospect_canonical_map so consensus credits their source rankings (Session 125).
+    run(pymod("scripts.map_ghost_pids_to_canonical_2026", "--apply", "1"))
+
     # 5) CONSENSUS (WRITE)
     run(pyfile(consensus, "--apply", "1"))
 
