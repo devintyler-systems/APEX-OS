@@ -80,20 +80,20 @@ The 2026 draft is complete. `draft_results` holds R1–R2 only (63 picks, migrat
 
 ---
 
-## Current System State (Post-Session 124, synced to DB 2026-12-16)
+## Current System State (Post-Session 125, synced to DB 2026-12-16)
 
-Authority note: these numbers were read from the committed DB on `main` (52c7cc4). If they disagree with the DB
+Authority note: these numbers were read from the committed DB on `main` (f776470). If they disagree with the DB
 you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update this section.
 
 ### Database
-- Size: ~31MB (32,395,264 bytes). 59 tables.
+- Size: ~31MB (32,989,184 bytes). 61 tables.
 - Migrations applied: 63 rows in `meta_migrations`, numbered 0001–0062. Prefixes 0002–0005, 0008, 0009 and 0049
   are each used by more than one migration (e.g. `0049_bigboard_measurables`). **Next migration: 0063.**
 - Consensus benchmark (migration 0062): `prospect_consensus_benchmarks` key `pre_draft_2026` = the 2026-04-24
   pre-draft consensus, 1,041 rows (788 active, `active_rank` 1–788), frozen by
   `scripts/freeze_consensus_benchmark_2026.py`. Write-once: triggers abort UPDATE/DELETE on it and on
   `consensus_benchmark_meta`. The post-draft audit grades against this table, not the live consensus.
-- Doctor: PASSED (post-Session 124)
+- Doctor: PASSED (post-Session 125)
 - Git: branch=main
 
 ### Measurables Pipeline
@@ -119,7 +119,7 @@ you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update th
 | Anchor | consensus_master_2026 (source_id=35, Session 77, `consensusdatabase_4-23-26.csv`, 741 prospects) | 10.0x |
 | T1 | pff_2026, thedraftnetwork_2026, theringer_2026 | 1.3x |
 | T2 | nfldraftbuzz_2026_v2, cbssports_2026, espn_2026, nytimes_2026, pfsn_2026, jfosterfilm_2026, nflcom_2026, combine_ranks_2026, bleacherreport_2026, fantasypros_2026 | 1.0x |
-| T3 | bnbfootball_2026, tankathon_2026, drafttek_2026, perplexity_agg_2026 (source_id=34, AI aggregation, 5 prospects; weighted 0.7 in code since Session 125 — stored consensus predates this) | 0.7x |
+| T3 | bnbfootball_2026, tankathon_2026, drafttek_2026, perplexity_agg_2026 (source_id=34, AI aggregation, 5 prospects; weighted 0.7 since Session 125) | 0.7x |
 | Inactive (model) | ngs_2026 (source_id=29) | — |
 | Inactive (decommissioned) | combine_2026 (source_id=31) → canonical combine_ranks_2026 | — |
 
@@ -132,9 +132,19 @@ you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update th
 - combine_2026 DECOMMISSIONED Session 69. ingest_combine_2026.py prints a decommission message and exits.
 
 ### Consensus
-- `prospect_consensus_rankings` (season_id=1): 1,041 rows, of which **788 belong to active prospects**
-  (253 rows point at inactive/ghost PIDs — always join `prospects.is_active=1`).
-- Top 3: #1 Arvell Reese (ILB) | #2 Caleb Downs (S) | #3 Fernando Mendoza (QB)
+- `prospect_consensus_rankings` (season_id=1): **794 rows, all active prospects** — rebuilt Session 125
+  (2026-12-16T03:03:57Z). Still join `prospects.is_active=1` in queries.
+- Top 5: #1 Fernando Mendoza (QB) | #2 Arvell Reese (ILB) | #3 Caleb Downs (S) | #4 Jeremiyah Love (RB) |
+  #5 David Bailey (EDGE).
+- Coverage: avg 6.62 sources/prospect (5.32 in the 4/24 build); 164 single-source rows (was 177).
+  Spearman vs consensus_master_2026 = 0.98 (4/24 build 0.90).
+- **Ghost-PID resolution:** `fetch_prospect_ranks` resolves INACTIVE mapped PIDs through `prospect_canonical_map`
+  (alias -> canonical) before the active filter; active PIDs are never redirected; one vote per source (best rank).
+  `prospect_canonical_map` (season 1): 418 rows, 342 written Session 125 by
+  `scripts/map_ghost_pids_to_canonical_2026.py` (ghost -> single active twin by name_key + school;
+  run_weekly_update.py step 4b). 1,080 ranking rows are credited this way.
+- **Pre-draft board** lives in `prospect_consensus_benchmarks` (`pre_draft_2026`, 1,041 rows, write-once).
+  The post-draft audit grades there, never against the live table.
 - Build method: full DELETE + INSERT per season on each rebuild. Safe — consensus is derived data.
 - Latest board snapshot: snapshot_id=7 (2026-04-21, "Pre-Draft S93 2026"), 989 rows.
 
@@ -151,8 +161,13 @@ you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update th
 - Capital range: `derive_capital_range(apex_composite)` in engine.py (single source of truth since Session 124).
   ≥85 R1 1-10 | ≥80 R1 11-32 | ≥74 R2 Top | ≥68 R2 Mid–R3 Top | ≥62 R3 | ≥56 R4 | ≥50 R5–R6 | else R7–UDFA.
   ARCHETYPE_OVERRIDES `override_capital` takes priority.
-- Divergence: rank-relative (`consensus_rank` vs `apex_ovr_rank`). Dist (269): ALIGNED=20, APEX_HIGH=201,
-  APEX_LOW=21, APEX_LOW_PVC_STRUCTURAL=27. Rank deltas inflate below ~rank 250 (small score gaps = large rank gaps).
+- Divergence: rank-relative (`consensus_rank` vs `apex_ovr_rank`). Recomputed Session 125 against the rebuilt
+  consensus. Dist (269 active): ALIGNED=26, APEX_HIGH=115, APEX_LOW=55, APEX_LOW_PVC_STRUCTURAL=73
+  (was 20/201/21/27 — ~86 old APEX_HIGH flags were consensus undercounting from ghost-split rankings).
+  Rank deltas inflate below ~rank 250 (small score gaps = large rank gaps).
+  26 v2.3 rows on inactive prospects were not recomputed; 11 carry the legacy label `APEX LOW` (space).
+- `--batch divergence` makes no API calls but `run_apex_scoring_2026.py` imports `anthropic` at load —
+  the SDK must be installed.
 - `--force` re-scores replace rows only after a validated new score (Session 124 fix; not yet exercised live).
 - **CRITICAL OVERRIDE NOTE**: TOP50_POSITION_OVERRIDES and ARCHETYPE_OVERRIDES in run_apex_scoring_2026.py use prospect_ids. If DB is ever rebuilt, re-verify ALL prospect_ids in both dicts before running any batch scoring.
 - Calibration artifacts with flagged apex rows: 8 PIDs — 504 (Chris Paul), 880 (Tate Ratledge), 1278 (Nick Emmanwori),
@@ -232,16 +247,15 @@ Conversation is last and lowest authority. Never infer system state from chat hi
 - **D'Angelo Ponds (pid=3236)** — No consensus ranking row; divergence batch skips him. Non-blocking.
 - **LB ghost PID splits** — Root cause: early ingests labeled EDGE/QB players as LB → bootstrap LB PID → later correct-position PIDs. 6 cases consolidated Session 62 via consolidate_lb_ghost_pids_s62.py. If new coverage anomalies appear, check for ghost PID splits before acting on divergence signals.
 - **bigboard_2026 height_in** — stored as scout notation (6003), not inches. See Measurables Pipeline.
-- **Consensus rows on inactive PIDs** — 253 of 1,041 consensus rows belong to is_active=0 prospects. Always join active.
 - **perplexity_agg_2026** — 5 prospects (ranks 1-5), so `1 - rank/max_rank` scores its #5 (Caleb Downs) as 0.
   Weighted 0.7 in code (Session 125); a rebuild with 0.7 changes zero ranks vs 1.0 (scores only).
-- **Stored consensus = 2026-04-24 pre-draft build. Do not casually rebuild.** It predates the ghost-PID remediation
-  (5ba5494). A fresh rebuild today keeps the top 64 identical but moves 584 of 787 active prospects (median 1 spot,
-  some 300-500 spots, e.g. Jalen Huskey #167 -> #677), most likely where source rankings still map to deactivated
-  ghost PIDs. Rebuilding also rewrites the benchmark the post-draft audit grades against
-  (draft_results.consensus_rank_at_draft is frozen; divergence_flags and the app read the live table).
-  The pre-draft board is now frozen in `prospect_consensus_benchmarks` (`pre_draft_2026`), so a rebuild no longer
-  loses it — but fix the ghost-PID source mappings first, or the rebuild bakes those drops into the live board.
+- **Ghost-split pre-draft board (Session 125 finding)** — ghost cleanups deactivated PIDs without re-pointing
+  `source_player_map`, so rankings on ghosts were dropped. Fixed via `prospect_canonical_map` + consensus resolution
+  (see Consensus). The frozen 4/24 benchmark still reflects the split (e.g. Cade Klubnik #440 on 3 sources; #136 on
+  12 after the fix): it is the faithful draft-night record, not a clean consensus. Factor that into audit grading.
+  Rebuilding consensus is safe again; rerun `--batch divergence` after any rebuild.
+- **Ghosts the mapper skips (need analyst review)** — Jonre Reed (2809 -> 3311 LB / 4261 OL), Jack Strand
+  (4494 -> 1197 LB / 4296 QB), Barion Brown (4486 "Miami" vs 196 LSU).
 - **Lost-score incident (Session 124)** — commit 5ba5494's forced re-score dropped 8 active prospects' v2.3 rows;
   restored from commit 4365c83. The DB is git-tracked: `git show <commit>:data/edge/draftos.sqlite` recovers history.
 - **Unsourced APEX narrative details** — Bailey v2.3 (apex_id 793) "Red River Showdown"; Stroman v2.3 2024 Clemson game.
@@ -276,9 +290,9 @@ APEX LOW on non-premium positions (ILB, OLB, OG, C, TE, RB) is structural PVC be
 
 ## Current Priorities (Ordered)
 
-Source of truth for the next milestone is STATE_SNAPSHOT.md `## Next Milestone`. As of Session 124:
+Source of truth for the next milestone is STATE_SNAPSHOT.md `## Next Milestone`. As of Session 125:
 
-1. **Session 125: Draft Mode hide_drafted** — exclude drafted prospects from Best Available automatically. No DB changes.
+1. **Session 126: Draft Mode hide_drafted** — exclude drafted prospects from Best Available automatically. No DB changes.
 2. **Post-draft audit framework** — APEX Framework Section 9. Draft happened; draft_results covers R1–R2 only (seed R3–R7).
 3. **Narrative integrity** — review APEX strengths/red_flags/signature_play for unverifiable facts before distributing Draft Cards.
 4. **bigboard_2026 height_in migration** (0063) — additive fix for scout-notation heights.
