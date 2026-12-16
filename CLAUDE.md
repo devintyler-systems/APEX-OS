@@ -66,83 +66,104 @@ Weekly orchestrator: `run_weekly_update.py` (19 steps). Universe apply runs as S
 
 ## Prospect Universe — CRITICAL
 
-**The canonical universe is 861 unique prospects.** Source of truth: `data/universe/prospect_universe_2026.csv`
+**The universe CSV holds 861 prospects** (`data/universe/prospect_universe_2026.csv`, built from RAS ∪ jfosterfilm_2026).
+**The active board is 891 prospects** (`prospects.is_active=1, season_id=1`) after the April 2026 ghost-PID
+remediation (commit 5ba5494, scripts/remediate_ghost_pids_csv_sync.py, synced to `consensusdatabase_4-23-26.csv`). The 30-row gap
+vs. the universe CSV is not yet reconciled — cite 891 as the active board and 861 as the universe CSV, never the raw table.
 
-Built from: RAS (630) ∪ jfosterfilm_2026 (735). Approximately 257 of the 2026 class are drafted.
-
-The `prospects` table contains additional soft-deprecated rows (`is_active=0`) from prior spamml/garbage ingest — retained for audit history only. These rows NEVER appear in any active query. All downstream pipeline layers enforce `is_active=1`.
+The `prospects` table has 4,571 rows; everything with `is_active=0` is soft-deprecated garbage/ghost history
+retained for audit only. These rows NEVER appear in any active query. All downstream pipeline layers enforce `is_active=1`.
 
 **Never cite the raw `prospects` table row count as the prospect universe. That number is misleading.**
 
+The 2026 draft is complete. `draft_results` holds R1–R2 only (63 picks, migration 0061).
+
 ---
 
-## Current System State (Post-Session 70)
+## Current System State (Post-Session 124, synced to DB 2026-12-16)
+
+Authority note: these numbers were read from the committed DB on `main` (52c7cc4). If they disagree with the DB
+you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update this section.
 
 ### Database
-- Size: ~19MB
-- Migrations applied: 48 applied (0001–0048). Next migration: 0049.
-- Git: clean, branch=main
-- Doctor: PASSED (post-Session 70)
+- Size: ~31MB (32,395,264 bytes). 59 tables.
+- Migrations applied: 62 rows in `meta_migrations`, numbered 0001–0061. Prefixes 0002–0005, 0008, 0009 and 0049
+  are each used by more than one migration (e.g. `0049_bigboard_measurables`). **Next migration: 0062.**
+- Doctor: PASSED (post-Session 124)
+- Git: branch=main
 
-### Measurables Pipeline (Session 69)
-- prospect_measurables table (Migration 0048): 716 rows. One row per prospect per season.
-  Source: jfosterfilm_2026.csv expanded column set (OVR, POS, CON, AGE, HEIGHT, WEIGHT,
-  ARM, WING, HAND, 10Y, 40Y, SHUTTLE, 3Cone, VRT, BRD, PROD, ATH, SIZE, SPEED, ACC, AGI).
-  CON column (consensus_rank): stored for reference and APEX prompt injection only.
-  Not injected into consensus build weights.
-- APEX scoring prompt: _get_measurables_context() injected after RAS block in web_context.
-  Graceful fallback — no-op if no measurables row exists for the prospect.
-- Ingest script: scripts/ingest_jfosterfilm_measurables_2026.py (idempotent, INSERT OR REPLACE).
+### Measurables Pipeline
+- `prospect_measurables`: 1,412 rows from two sources:
+  - `jfosterfilm_2026`: 716 rows (Session 69, Migration 0048). OVR, POS, CON, AGE, HEIGHT, WEIGHT, ARM, WING,
+    HAND, 10Y, 40Y, SHUTTLE, 3Cone, VRT, BRD, PROD, ATH, SIZE, SPEED, ACC, AGI. CON = reference/prompt only,
+    never a consensus weight. Ingest: scripts/ingest_jfosterfilm_measurables_2026.py.
+  - `bigboard_2026`: 696 rows (Session 118, `0049_bigboard_measurables`). Timed testing + percentiles.
+    **KNOWN BUG: `height_in` is stored in scout notation (6003 = 6'0 3/8"), not inches.** Always filter by source
+    when reading height. Fix requires an additive migration.
+- `ras`: 929 rows.
+- APEX scoring prompt: `_get_measurables_context()` injected after the RAS block. No-op if no row exists.
 
 ### Sources
 
 **NGS RULE: Model-output/algorithmic composite scores (ngs_2026) stored with `is_active=0`. A model score is not a scout ranking. Deactivate at ingest time.**
 
-**16 Active Canonical Scout Sources:**
+**18 active sources** (`sources.is_active=1`). Weights live in `SOURCE_WEIGHTS` in `scripts/build_consensus_2026.py`
+(unlisted sources fall back to `DEFAULT_WEIGHT = 1.0`).
 
 | Tier | Sources | Weight |
 |------|---------|--------|
+| Anchor | consensus_master_2026 (source_id=35, Session 77, `consensusdatabase_4-23-26.csv`, 741 prospects) | 10.0x |
 | T1 | pff_2026, thedraftnetwork_2026, theringer_2026 | 1.3x |
 | T2 | nfldraftbuzz_2026_v2, cbssports_2026, espn_2026, nytimes_2026, pfsn_2026, jfosterfilm_2026, nflcom_2026, combine_ranks_2026, bleacherreport_2026, fantasypros_2026 | 1.0x |
 | T3 | bnbfootball_2026, tankathon_2026, drafttek_2026 | 0.7x |
-| Inactive (model) | ngs_2026 (is_active=0) | — |
-| Inactive (decommissioned) | combine_2026 (source_id=31, is_active=0) | — |
+| Unweighted (default 1.0) | perplexity_agg_2026 (source_id=34, Session 79) — described as "T3 experimental pending formal weighting" but NOT in SOURCE_WEIGHTS, so it currently counts at 1.0x | 1.0x |
+| Inactive (model) | ngs_2026 (source_id=29) | — |
+| Inactive (decommissioned) | combine_2026 (source_id=31) → canonical combine_ranks_2026 | — |
 
-- `source_canonical_map` entries: resolve duplicates (espn, pff, pfsn-consensus-*, theringer)
+- **consensus_master_2026 dominates the weighted base.** `CONSENSUS_MASTER_FLOOR = sqrt(10/18) ≈ 0.745` coverage
+  floor when it covers a prospect; `CONSENSUS_MASTER_SINGLE_SOURCE_SCALAR = 0.80` when it is the only source.
+- `source_canonical_map` (5 entries): espn (1)→espn_2026, pff (1)→pff_2026, pfsn-consensus-2026-02-27→pfsn_2026,
+  theringer→theringer_2026, combine_2026→combine_ranks_2026.
 - SOURCE NAMING RULE: source name must match file and methodology exactly. combine_2026.csv rankings → combine_ranks_2026. nflcom_2026.csv editorial board → nflcom_2026.
-- **jfosterfilm_2026 expanded columns (Session 69):** source_id=1, T2, weight=1.0.
-  Ranking columns (feed consensus): OVR rank, POS rank.
-  Measurables columns (stored in prospect_measurables, NOT in consensus weights):
-  CON (consensus rank, 700+ player coverage), AGE, HEIGHT, WEIGHT, ARM, WING, HAND,
-  10Y, 40Y, SHUTTLE, 3Cone, VRT, BRD, PROD, ATH, SIZE, SPEED, ACC, AGI.
-  Available in APEX scoring prompt via _get_measurables_context().
-- **combine_2026 DECOMMISSIONED Session 69:** source_id=31, is_active=0. CSV removed from
-  filesystem. Data superseded by prospect_measurables table (jfosterfilm measurables pipeline).
-  ingest_combine_2026.py retained for audit history — prints decommission message and exits.
+- jfosterfilm_2026 (source_id=1): ranking columns (OVR, POS) feed consensus; measurables columns do NOT.
+- combine_2026 DECOMMISSIONED Session 69. ingest_combine_2026.py prints a decommission message and exits.
 
 ### Consensus
-- Rows: 1001 (rebuilt Session 69)
-- Top: #1 Fernando Mendoza QB | #2 Arvell Reese EDGE | #3 Caleb Downs S (per Session 69 rebuild)
-- Build method: Full DELETE + INSERT on each rebuild (not upsert). Safe — consensus is derived data.
-- Latest board snapshot: snapshot_id=6 (2026-03-18): rows=1001 — PASSED
+- `prospect_consensus_rankings` (season_id=1): 1,041 rows, of which **788 belong to active prospects**
+  (253 rows point at inactive/ghost PIDs — always join `prospects.is_active=1`).
+- Top 3: #1 Arvell Reese (ILB) | #2 Caleb Downs (S) | #3 Fernando Mendoza (QB)
+- Build method: full DELETE + INSERT per season on each rebuild. Safe — consensus is derived data.
+- Latest board snapshot: snapshot_id=7 (2026-04-21, "Pre-Draft S93 2026"), 989 rows.
 
 ### APEX Engine
-- Version: v2.3
-- Scored prospects: 140 active 2026 (is_active=1, is_calibration_artifact=0) + 12 calibration artifacts (excluded from board)
-- **Canonical tier labels: ELITE (≥85), DAY1 (≥70), DAY2 (≥55), DAY3 (≥40), UDFA-P (≥28), UDFA (<28)**
-  - `compute_apex_tier()` in `engine.py` emits all 6 labels. Board display script (`app/app.py`) recognizes all 6.
-- Board tier dist (Session 70, top-50 re-scored): ELITE=3, DAY1=35*, DAY2=66*, DAY3=34, UDFA-P=2 (140 total)
-  (*approx — only top 50 re-scored S70; full board re-score pending Session 71 gate)
-  Top-50 subset post S70: ELITE=3, DAY1=26, DAY2=20, DAY3=1.
-  Pre-S69 snapshot (Session 67): ELITE=4, DAY1=36, DAY2=64, DAY3=34, UDFA-P=2.
-- PVC: QB/CB/EDGE=1.0x | OT/S/IDL=0.90x | ILB/OLB=0.85x | OG/TE/C=0.80x | RB=0.70x
-- Divergence method: Rank-relative. `consensus_rank` vs `apex_ovr_rank` delta.
-- Divergence dist (Session 70): ALIGNED=28, APEX_HIGH=63, APEX_LOW=4, STRUCTURAL=45
-- Capital range derived from `apex_composite` (PVC-adjusted), not raw_score. Patched Session 65.
+- Version: `apex_v2.3` (MODEL_VERSION in run_apex_scoring_2026.py). Scoring calls `claude-sonnet-4-20250514`.
+- `apex_scores` rows: apex_v2.3=277, apex_v2.2=60 (v2.2 rows retained as draft-night history for some prospects).
+- **Active board: 269 v2.3 scores** (is_active=1, is_calibration_artifact=0), incl. 8 restored Session 124
+  (scripts/restore_lost_apex_scores_2026.py, logged in override_log as RESTORE).
+- **Canonical tier labels: ELITE (≥85), DAY1 (≥70), DAY2 (≥55), DAY3 (≥40), UDFA-P (≥28), UDFA (<28)** — `TIER_THRESHOLDS` in `draftos/apex/engine.py`.
+- Tier dist (269): ELITE=6, DAY1=38, DAY2=86, DAY3=88, UDFA-P=47, UDFA=4.
+- Position mix (269): WR 40, EDGE 32, CB 31, IDL 27, OT 25, OG 24, ILB 23, S 19, RB 19, TE 18, QB 11.
+- PVC (`PVC_TABLE`): QB/CB/EDGE=1.00 | WR/OT/S/IDL/DT=0.90 | ILB/OLB/LB=0.85 | OG/TE/C/OL=0.80 | RB=0.70.
+  Archetype-level overrides: `pvc_archetype_weights` (trusted=1 rows) via `get_archetype_pvc()`.
+- Capital range: `derive_capital_range(apex_composite)` in engine.py (single source of truth since Session 124).
+  ≥85 R1 1-10 | ≥80 R1 11-32 | ≥74 R2 Top | ≥68 R2 Mid–R3 Top | ≥62 R3 | ≥56 R4 | ≥50 R5–R6 | else R7–UDFA.
+  ARCHETYPE_OVERRIDES `override_capital` takes priority.
+- Divergence: rank-relative (`consensus_rank` vs `apex_ovr_rank`). Dist (269): ALIGNED=20, APEX_HIGH=201,
+  APEX_LOW=21, APEX_LOW_PVC_STRUCTURAL=27. Rank deltas inflate below ~rank 250 (small score gaps = large rank gaps).
+- `--force` re-scores replace rows only after a validated new score (Session 124 fix; not yet exercised live).
 - **CRITICAL OVERRIDE NOTE**: TOP50_POSITION_OVERRIDES and ARCHETYPE_OVERRIDES in run_apex_scoring_2026.py use prospect_ids. If DB is ever rebuilt, re-verify ALL prospect_ids in both dicts before running any batch scoring.
-- Calibration artifacts: 12 players (PIDs: 230,304,313,455,504,880,1050,1278,1371,1391,1729,1925).
-  All is_active=0 + is_calibration_artifact=1. Do NOT re-score. tag_calibration_artifacts_2026.py
-  uses explicit PIDs (not display_name matching).
+- Calibration artifacts with flagged apex rows: 8 PIDs — 504 (Chris Paul), 880 (Tate Ratledge), 1278 (Nick Emmanwori),
+  1371 (Armand Membou), 1391 (Jared Wilson), 1729 (Donovan Ezeiruaku), 1925 (Carson Schwesinger), 3011 (Treydan Stukes).
+  PIDs 230, 304, 313, 455, 1050 are inactive with no apex rows. Do NOT re-score calibration artifacts.
+
+### Team Fit / Draft Outputs
+- `team_prospect_fit` (season_id=1): 8,608 rows = 269 prospects × 32 teams. Rebuilt Session 124 by
+  `scripts/rebuild_team_fit_2026.py` (full DELETE + INSERT; refuses if an active prospect lacks a v2.3 score).
+  Evaluator: `draftos/team_fitevaluator.py` (S-4 rules + secondary-need credit added Session 124).
+- `draft_results`: 63 rows (R1–R2), apex_score_at_draft coverage 63/63.
+- `historical_comps`: 358 rows. `prospect_comps`: 5 rows (expansion still pending).
+- `override_log`: 51 rows.
+- Draft Cards: `scripts/export_draft_card_2026.py` (read-only, HTML to data/exports/draft_cards/, gitignored).
 
 ### Positional Archetype Libraries — All 13 Complete
 
@@ -164,16 +185,16 @@ The `prospects` table contains additional soft-deprecated rows (`is_active=0`) f
 
 ---
 
-## Tag System (Active as of Session 18)
+## Tag System
 
-- Schema: tag_definitions (27), tag_trigger_rules (14), prospect_tag_recommendations, prospect_tags, prospect_tag_history
+- Schema: tag_definitions (29), tag_trigger_rules (14), prospect_tag_recommendations, prospect_tags, prospect_tag_history
 - Step 19 in pipeline: `run_tag_triggers_2026.py` evaluates rules → writes recommendations
 - Acceptance workflow: `accept_tag_recs_2026.py` (--list / --accept / --dismiss / --accept-all)
 - Triage helper: `triage_pending_tags_2026.py` for batch review
 - PREMIUM_POSITIONS = {QB, CB, EDGE, OT, S} for divergence rules only
 - `prospect_tag_recommendations` has NO season_id column — do not filter by it
 - `tag_trigger_rules` use `=` operator (not `==`) for equality; eval_condition handles both
-- Current rec status (Session 64): accepted=224, dismissed=35, pending=0
+- Current rec status: accepted=509, dismissed=36, pending=0
 
 ---
 
@@ -207,6 +228,13 @@ Conversation is last and lowest authority. Never infer system state from chat hi
 - **CALIBRATION_OVERRIDES position overrides** — Schwesinger=ILB, Membou=OT, Ratledge=OG, Emmanwori=S, Williams=IDL, Paul/Wilson=C
 - **D'Angelo Ponds (pid=3236)** — No consensus ranking row; divergence batch skips him. Non-blocking.
 - **LB ghost PID splits** — Root cause: early ingests labeled EDGE/QB players as LB → bootstrap LB PID → later correct-position PIDs. 6 cases consolidated Session 62 via consolidate_lb_ghost_pids_s62.py. If new coverage anomalies appear, check for ghost PID splits before acting on divergence signals.
+- **bigboard_2026 height_in** — stored as scout notation (6003), not inches. See Measurables Pipeline.
+- **Consensus rows on inactive PIDs** — 253 of 1,041 consensus rows belong to is_active=0 prospects. Always join active.
+- **perplexity_agg_2026 weight** — documented as T3 experimental but missing from SOURCE_WEIGHTS (counts at 1.0x).
+- **Lost-score incident (Session 124)** — commit 5ba5494's forced re-score dropped 8 active prospects' v2.3 rows;
+  restored from commit 4365c83. The DB is git-tracked: `git show <commit>:data/edge/draftos.sqlite` recovers history.
+- **Unsourced APEX narrative details** — Bailey v2.3 (apex_id 793) "Red River Showdown"; Stroman v2.3 2024 Clemson game.
+  Treat strengths/red_flags/signature_play text as unverified until checked; the Draft Card exporter suppresses known bad plays.
 - **The `APEX` board column showing `<NA>`** — This is `apex_rank` (analyst-assigned rank from `prospect_tags`), not the tier label. Expected when no analyst rank is set.
 
 ---
@@ -237,14 +265,14 @@ APEX LOW on non-premium positions (ILB, OLB, OG, C, TE, RB) is structural PVC be
 
 ## Current Priorities (Ordered)
 
-1. **Full batch re-score** — Session 71. Investigate Arvell Reese (#2, pid=16) ELITE→DAY1 drop
-   (-8.8 pts, measurables context forty=4.46/ATH=86.6). If justified, run --batch all --force.
-   Decision gate report: data/exports/s70_rescore_report.txt.
-2. **prospect_comps expansion** — Migration 0047 applied. Seed historical comps for scored prospects.
-3. **Post-draft audit framework** — APEX Framework Section 9. Activate after April 2026 draft.
-4. **Pre-draft snapshot** — Already run Session 67 (140 rows). Re-run after full batch re-score.
-5. **RAS re-ingest (post pro days)** — Already re-ingested S69 (post-combine). Re-run after April pro days.
-6. **App UI** — Streamlit app is a stub; `surface_map.md` defines four rendering surfaces.
+Source of truth for the next milestone is STATE_SNAPSHOT.md `## Next Milestone`. As of Session 124:
+
+1. **Session 125: Draft Mode hide_drafted** — exclude drafted prospects from Best Available automatically. No DB changes.
+2. **Post-draft audit framework** — APEX Framework Section 9. Draft happened; draft_results covers R1–R2 only (seed R3–R7).
+3. **Narrative integrity** — review APEX strengths/red_flags/signature_play for unverifiable facts before distributing Draft Cards.
+4. **bigboard_2026 height_in migration** (0062) — additive fix for scout-notation heights.
+5. **prospect_comps expansion** — 5 rows today; seed from historical_comps (358) by mechanism.
+6. **Wire new layers into run_weekly_update.py** — team-fit rebuild, Draft Card export (production-ready definition).
 
 ---
 
@@ -261,15 +289,15 @@ If STATE_SNAPSHOT.md is missing or doctor fails — pause and resolve before pro
 
 ## Session End Protocol (Required)
 
-```bash
-git add .
-git commit -m "Milestone: <short description>"
-python scripts/end_session.py
-# REQUIRED: manually update STATE_SNAPSHOT.md with session milestone detail before committing
-git add BOOTSTRAP_PACKET.txt STATE_SNAPSHOT.md && git commit -m "chore: end_session..."
-```
+`scripts/end_session.py` requires a CLEAN working tree and commits + pushes STATE_SNAPSHOT.md and BOOTSTRAP_PACKET.txt itself.
 
-Copy contents of BOOTSTRAP_PACKET.txt for next session handoff. No session may end without a clean snapshot.
+1. Write the session block in STATE_SNAPSHOT.md: `## Last Completed Milestone` (starts "Session N close") and `## Next Milestone`.
+2. Set `CURRENT_SESSION = N` at the top of `scripts/end_session.py` (the stale-snapshot guard compares against it).
+3. Commit ALL session work, including `data/edge/draftos.sqlite` if it changed. Stage files explicitly; do not
+   `git add .` over unrelated WIP.
+4. Run `python scripts/end_session.py`. It runs migrate + doctor + doctor_snapshot, validates the snapshot,
+   writes BOOTSTRAP_PACKET.txt (goal = first `## Next Milestone` heading), then commits and pushes.
+5. Copy BOOTSTRAP_PACKET.txt for the next session handoff. No session may end without a clean snapshot.
 
 ---
 
@@ -278,11 +306,11 @@ Copy contents of BOOTSTRAP_PACKET.txt for next session handoff. No session may e
 | File | Who Updates | How |
 |------|-------------|-----|
 | STATE_SNAPSHOT.md | You (manually) | Write milestone block, layer status, next target BEFORE committing |
-| BOOTSTRAP_PACKET.txt | end_session.py | Auto-generated. Copy contents for next session handoff |
+| BOOTSTRAP_PACKET.txt | end_session.py | Auto-generated and committed by end_session.py. Copy contents for next session handoff |
 | CLAUDE.md | You (every ~5 sessions) | Sync source list, migration count, priorities with STATE_SNAPSHOT.md |
 
-STATE_SNAPSHOT.md must be updated BEFORE running `git commit`. end_session.py does NOT write
-milestone detail — only you can write the narrative of what changed in the session.
+STATE_SNAPSHOT.md must be updated BEFORE running end_session.py. end_session.py does NOT write
+milestone detail (it only refreshes the timestamp) — only you can write the narrative of what changed in the session.
 
 ---
 
@@ -328,7 +356,7 @@ A feature is production-ready only when ALL of the following are true:
 - Include UI logic in engine scripts
 - Provide partial file edits or diffs as the final deliverable
 - Treat all `is_active` sources as distinct — always check `source_canonical_map`
-- Cite the raw `prospects` table row count as the prospect universe (includes soft-deprecated garbage rows — the universe is 861 canonical prospects)
+- Cite the raw `prospects` table row count as the prospect universe (includes soft-deprecated garbage rows — the universe CSV is 861; the active board is 891)
 - Continue development after `"Initiate DraftOS Session Close."` is triggered
 - Infer system state from conversation history instead of artifacts
 - Score comps by optics instead of mechanism
