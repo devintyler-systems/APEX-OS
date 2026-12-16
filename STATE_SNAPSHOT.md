@@ -4,7 +4,7 @@ APEX OS is a deterministic draft operating system that turns 16 ranking sources,
 
 ---
 
-Last Updated (UTC): 2026-12-13T21:37:01.190651+00:00
+Last Updated (UTC): 2026-12-16T03:20:00+00:00
 
 ---
 
@@ -25,6 +25,60 @@ Last Updated (UTC): 2026-12-13T21:37:01.190651+00:00
 As of Session 101 (post-fix): DEDUP_GHOST and INACTIVE_SNAPSHOT passes complete. 304 MULTI_ACTIVE real-school clusters remain — require manual review before any further deactivation.
 
 ## Last Completed Milestone
+
+Session 125 close (CLAUDE.md synced to DB. perplexity_agg_2026 weighted T3 0.7. Migration 0062 + frozen
+pre-draft consensus benchmark. Ghost-PID source rankings credited to active twins via prospect_canonical_map;
+live consensus rebuilt; divergence recomputed. PRs #8, #9, #10 merged.)
+
+Session 125 close:
+- DB writes: YES (canonical C:\DraftOS). Backups (data/exports/backups/):
+  draftos.sqlite.backup.freeze_consensus_20261216T024758Z (+ migrate backup before 0062),
+  draftos.sqlite.backup.ghost_pid_remap_*, build_consensus_2026 backup (pre-rebuild).
+- Schema change: migration 0062_consensus_benchmarks (consensus_benchmark_meta +
+  prospect_consensus_benchmarks; BEFORE UPDATE/DELETE triggers abort on both).
+- Migrations applied: 63 total (0001-0062). Next migration: 0063.
+- prospect_consensus_benchmarks: key 'pre_draft_2026' = the 2026-04-24T14:07:17 consensus build,
+  1,041 rows (788 active at freeze, active_rank 1-788). Write-once. Post-draft audit grades here.
+- prospect_canonical_map: +342 rows (reason 'ghost_pid_remap s125 ...'): ghost -> single active
+  twin by name_key with schools agreeing. Skipped for review: Jonre Reed (2809 -> 3311 LB / 4261 OL),
+  Jack Strand (4494 -> 1197 LB / 4296 QB), Barion Brown (4486 'Miami' vs 196 LSU).
+- prospect_consensus_rankings: rebuilt (full replace) 2026-12-16T03:03:57Z. 794 active rows
+  (was 1,041 incl. 253 inactive). 1,080 ranking rows credited via canonical map.
+  Avg sources/prospect 6.62 (was 5.32); single-source 164 (was 177);
+  Spearman vs consensus_master_2026 0.98 (4/24 build 0.90). Top 3: Mendoza QB, Reese ILB, Downs S.
+  e.g. Jalen Huskey #220 on 10 sources (rebuild w/o fix #677 on 1), Max Llewellyn #170 on 13.
+- divergence_flags: recomputed for 269 active v2.3 prospects (overwrites the 8 restored S124 rows).
+  ALIGNED 26 | APEX_HIGH 115 (was 201) | APEX_LOW 55 | APEX_LOW_PVC_STRUCTURAL 73.
+- Code: build_consensus_2026 resolves INACTIVE mapped PIDs through prospect_canonical_map
+  (active PIDs never redirected; one vote per source, best rank); SOURCE_WEIGHTS adds
+  perplexity_agg_2026=0.7 (zero rank change). New scripts: freeze_consensus_benchmark_2026.py,
+  map_ghost_pids_to_canonical_2026.py. run_weekly_update.py step 4b runs the mapper.
+- CLAUDE.md: synced to DB state (Post-Session 124 facts, session-end protocol matches end_session.py).
+- Tests: 62 passing (in-season suite needs polars). Doctor: PASSED.
+
+Key finding:
+- The 4/24 pre-draft board was itself ghost-split: many prospects were missing source votes
+  (e.g. Cade Klubnik #440 on 3 sources -> #136 on 12). The frozen benchmark is the faithful
+  draft-night record, not a clean consensus. 86 of the old APEX_HIGH flags were consensus
+  undercounting, not APEX signal. Re-check any APEX_HIGH-based analysis against the new flags.
+
+Open findings (not fixed):
+- 26 divergence_flags rows on inactive prospects were not recomputed; 11 carry the legacy
+  label 'APEX LOW' (space) from draftos/apex/engine.py:187/205 vs 'APEX_LOW'.
+- 3 ghost PIDs skipped by the mapper (above) need analyst review.
+- run_apex_scoring_2026 imports anthropic at module load, so --batch divergence (no API calls)
+  fails without the SDK installed.
+- GitHub Dependabot: 1 moderate alert on main (security/dependabot/1), not reviewed.
+- Carried from S124: bigboard_2026 height_in scout notation (migration 0063); Bailey/Stroman
+  unsourced v2.3 narrative details; 60 unreviewed drafted Draft Cards; exporter not in weekly run.
+
+## Next Milestone
+
+Session 126: Push hide_drafted awareness into Draft Mode remaining board (carried from S124 plan).
+Off-board (drafted) prospects should be excluded from Best Available automatically.
+No DB changes.
+
+## Last Completed Milestone (previous)
 
 Session 124 close (Lost-score restore + scorer force-delete fix. Team-fit full rewrite with S-4 rules. Draft Card exporter. PR #5 merged.)
 
@@ -112,13 +166,13 @@ Open findings (not fixed):
   --batch divergence recompute will overwrite it with current ranks.
 - Exporter not yet wired into run_weekly_update.py.
 
-## Next Milestone
+### Next Milestone at Session 124 close (superseded)
 
 Session 125: Push hide_drafted awareness into Draft Mode remaining board (carried from S124 plan).
 Off-board (drafted) prospects should be excluded from Best Available automatically.
 No DB changes.
 
-## Last Completed Milestone (previous)
+## Earlier Milestone (Session 123)
 
 Session 123 close (Big Board "Hide Drafted" toggle live. Styler row-muting removed.)
 

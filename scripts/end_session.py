@@ -13,7 +13,7 @@ BOOTSTRAP_FILE = ROOT / "BOOTSTRAP_PACKET.txt"
 # -- UPDATE THIS EVERY SESSION -----------------------------------------------
 # Set to the session number you are currently closing.
 # The validation gate uses this to detect stale milestone content.
-CURRENT_SESSION = 124  # <-- change this before running end_session.py
+CURRENT_SESSION = 125  # <-- change this before running end_session.py
 # ----------------------------------------------------------------------------
 
 # Matches the FIRST "## Next Milestone" heading, with or without the legacy
