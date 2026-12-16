@@ -301,6 +301,26 @@ def main() -> None:
 
         print(f"identity-hygiene: OK (0 (display_name, position_group) pairs with multiple active pids)")
 
+        # Same player, different position labels (S125): name_key clusters with >1 active pid.
+        # WARN only — unresolved clusters need analyst review, and must not block session close.
+        nk_dupes = conn.execute("""
+            SELECT name_key, GROUP_CONCAT(prospect_id || ':' || COALESCE(position_group, '?'), ' ') AS pids
+            FROM prospects
+            WHERE is_active = 1 AND season_id = 1 AND name_key IS NOT NULL
+            GROUP BY name_key
+            HAVING COUNT(*) > 1
+            ORDER BY name_key
+        """).fetchall()
+        if nk_dupes:
+            print(
+                f"WARN [identity-name_key]: {len(nk_dupes)} player(s) have more than one active pid "
+                f"across positions: " + "; ".join(f"{r['name_key']}=({r['pids']})" for r in nk_dupes[:10])
+                + (" ..." if len(nk_dupes) > 10 else "")
+                + ". Review: python -m scripts.merge_active_duplicate_pids_2026 --apply 0"
+            )
+        else:
+            print("identity-name_key: OK (0 players with multiple active pids)")
+
     # -----------------------------------------------------------------------
     # Pre-draft baseline (MS-1, Session 125, migration 0062)
     # Not frozen yet -> informational. Frozen -> every draft_results pick must
