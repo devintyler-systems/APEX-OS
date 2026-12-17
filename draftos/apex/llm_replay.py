@@ -73,9 +73,10 @@ class CallResult:
     stop_category: str | None = None
 
 
-def call_model(client, request: dict, system_prompt: str) -> CallResult:
-    """One Messages API call. Raises the SDK's typed errors on API failure."""
-    kwargs = dict(
+def request_params(request: dict, system_prompt: str) -> dict:
+    """Messages API parameters for a stored request (no fallbacks). Shared by the
+    synchronous path and the Message Batches path, so both send the same request."""
+    return dict(
         model=request["model"],
         max_tokens=request["max_tokens"],
         system=system_prompt,
@@ -85,14 +86,13 @@ def call_model(client, request: dict, system_prompt: str) -> CallResult:
             "format": {"type": "json_schema", "schema": request["schema"]},
         },
     )
-    if request["fallbacks"]:
-        resp = client.beta.messages.create(betas=[FALLBACK_BETA], fallbacks="default", **kwargs)
-    else:
-        resp = client.messages.create(**kwargs)
 
+
+def result_from_message(resp) -> CallResult:
+    """Read a Messages API response (sync or a batch result's message) by field."""
     text = None
     fallback_used = False
-    for block in resp.content:
+    for block in (getattr(resp, "content", None) or []):
         btype = getattr(block, "type", None)
         if btype == "fallback":
             fallback_used = True
@@ -105,13 +105,23 @@ def call_model(client, request: dict, system_prompt: str) -> CallResult:
     details = getattr(resp, "stop_details", None)
     return CallResult(
         text=text,
-        stop_reason=resp.stop_reason,
+        stop_reason=getattr(resp, "stop_reason", None),
         model_served=getattr(resp, "model", None),
         fallback_used=fallback_used,
         input_tokens=getattr(usage, "input_tokens", None),
         output_tokens=getattr(usage, "output_tokens", None),
         stop_category=getattr(details, "category", None) if details else None,
     )
+
+
+def call_model(client, request: dict, system_prompt: str) -> CallResult:
+    """One synchronous Messages API call. Raises the SDK's typed errors on API failure."""
+    kwargs = request_params(request, system_prompt)
+    if request["fallbacks"]:
+        resp = client.beta.messages.create(betas=[FALLBACK_BETA], fallbacks="default", **kwargs)
+    else:
+        resp = client.messages.create(**kwargs)
+    return result_from_message(resp)
 
 
 def store_call(

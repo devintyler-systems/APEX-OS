@@ -86,3 +86,6 @@ data/backups/
 
 # Root-level DB backup dumps — large, local only
 backups/
+
+# APEX v2.4 batch submission logs (local run state)
+data/exports/apex_batches/

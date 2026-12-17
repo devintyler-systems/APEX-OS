@@ -68,6 +68,19 @@ def conn(tmp_path, monkeypatch):
     c.row_factory = sqlite3.Row
     if c.execute("SELECT 1 FROM sqlite_master WHERE name='apex_llm_calls'").fetchone() is None:
         c.executescript(MIGRATION.read_text())
+    else:
+        # The committed DB already holds real v2.4 calls (the S126 pilot). Start each test
+        # from an empty v2.4 track: drop the write-once triggers on this temp copy only,
+        # clear the rows, then re-run the migration to restore the triggers.
+        for t in ("trg_apex_llm_calls_no_delete", "trg_apex_prompt_texts_no_delete"):
+            c.execute(f"DROP TRIGGER IF EXISTS {t}")
+        c.execute("DELETE FROM apex_scores WHERE model_version='apex_v2.4'")
+        c.execute("DELETE FROM apex_llm_calls")
+        c.execute("DELETE FROM apex_prompt_texts")
+        c.commit()
+        c.executescript("\n".join(
+            ln for ln in MIGRATION.read_text().splitlines() if not ln.startswith("ALTER TABLE")
+        ))
     monkeypatch.setattr(V, "backup_once", lambda done: True)
     monkeypatch.setattr(V, "API_SLEEP_SEC", 0)
     yield c
@@ -77,7 +90,7 @@ def conn(tmp_path, monkeypatch):
 def _args(**kw):
     base = dict(batch="pilot", prospect_ids=None, apply=1, force=False, max_calls=None,
                 model=V.DEFAULT_MODEL, effort="high", fallbacks=1, accept_fallback=0,
-                season_id=1)
+                season_id=1, submit_batch=False, collect_batch=None)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -228,3 +241,108 @@ def test_calibration_artifacts_and_non_2026_never_selected(conn):
     pids = {p["prospect_id"] for p in t}
     assert not pids & V.EXCLUDED_PIDS
     assert 9 in pids and 41 in pids
+
+
+# ---------------------------------------------------------------------------
+# Message Batches path
+# ---------------------------------------------------------------------------
+
+class FakeBatchClient(FakeClient):
+    """Adds messages.batches.{create,retrieve,results}; results reuse FakeClient's answers."""
+
+    def __init__(self, responses, served=None, status="ended", fail_pids=()):
+        super().__init__(responses, served)
+        self.status = status
+        self.fail_pids = set(fail_pids)
+        self.submitted = None
+        self.messages = SimpleNamespace(create=self._create, batches=SimpleNamespace(
+            create=self._b_create, retrieve=self._b_retrieve, results=self._b_results))
+
+    def _b_create(self, requests):
+        for r in requests:
+            assert "fallbacks" not in r["params"] and "betas" not in r["params"]
+            assert len(r["custom_id"]) <= 64
+        self.submitted = requests
+        return SimpleNamespace(id="msgbatch_test", processing_status="in_progress")
+
+    def _b_retrieve(self, batch_id):
+        return SimpleNamespace(id=batch_id, processing_status=self.status, request_counts=None)
+
+    def _b_results(self, batch_id):
+        out = []
+        for r in reversed(self.submitted):  # any order
+            pid = int(r["custom_id"].split("-")[0][1:])
+            if pid in self.fail_pids:
+                out.append(SimpleNamespace(custom_id=r["custom_id"], result=SimpleNamespace(
+                    type="errored", error=SimpleNamespace(type="overloaded_error"))))
+            else:
+                out.append(SimpleNamespace(custom_id=r["custom_id"], result=SimpleNamespace(
+                    type="succeeded", message=self._create(**r["params"]))))
+        return out
+
+
+def _batch_client(conn, **kw) -> FakeBatchClient:
+    base = _pilot_client(conn)
+    return FakeBatchClient(base.responses, **kw)
+
+
+def test_batch_requires_fallbacks_off(conn):
+    with pytest.raises(SystemExit):
+        V.submit_batch(conn, _batch_client(conn), _args(submit_batch=True, fallbacks=1))
+
+
+def test_batch_submit_dry_run_submits_nothing(conn, monkeypatch, tmp_path):
+    monkeypatch.setattr(V, "BATCH_LOG_DIR", tmp_path / "batches")
+    client = _batch_client(conn)
+    t = V.submit_batch(conn, client, _args(submit_batch=True, fallbacks=0, apply=0))
+    assert client.submitted is None and t.would_call == 5 and _v24_rows(conn) == []
+
+
+def test_batch_submit_collect_then_rerun_is_idempotent(conn, monkeypatch, tmp_path):
+    monkeypatch.setattr(V, "BATCH_LOG_DIR", tmp_path / "batches")
+    before_v23 = _v23_fingerprint(conn)
+    client = _batch_client(conn, status="in_progress")
+    V.submit_batch(conn, client, _args(submit_batch=True, fallbacks=0))
+    assert len(client.submitted) == 5 and (tmp_path / "batches" / "msgbatch_test.json").exists()
+
+    t0 = V.collect_batch(conn, client, _args(collect_batch="msgbatch_test", fallbacks=0))
+    assert t0.written == 0 and _v24_rows(conn) == []          # not ended yet: nothing written
+
+    client.status = "ended"
+    t1 = V.collect_batch(conn, client, _args(collect_batch="msgbatch_test", fallbacks=0))
+    assert (t1.written, t1.failed) == (5, 0)
+    rows = _v24_rows(conn)
+    assert len(rows) == 5 and all(r["apex_composite"] <= 100 for r in rows)
+    calls = conn.execute("SELECT request_json FROM apex_llm_calls").fetchall()
+    assert all(json.loads(c[0])["fallbacks"] is False for c in calls)
+    assert V.verify(conn) == []
+
+    t2 = V.collect_batch(conn, client, _args(collect_batch="msgbatch_test", fallbacks=0))
+    assert (t2.written, t2.up_to_date) == (0, 5)               # collect is idempotent
+    t3 = V.submit_batch(conn, client, _args(submit_batch=True, fallbacks=0, apply=0))
+    assert t3.up_to_date == 5 and t3.would_call == 0           # nothing left to submit
+    assert _v24_rows(conn) == rows
+    assert _v23_fingerprint(conn) == before_v23
+
+
+def test_batch_errored_results_are_reported_and_resubmittable(conn, monkeypatch, tmp_path):
+    monkeypatch.setattr(V, "BATCH_LOG_DIR", tmp_path / "batches")
+    client = _batch_client(conn, fail_pids={9, 72})
+    V.submit_batch(conn, client, _args(submit_batch=True, fallbacks=0))
+    t = V.collect_batch(conn, client, _args(collect_batch="msgbatch_test", fallbacks=0))
+    assert (t.written, t.failed) == (3, 2)
+    assert conn.execute("SELECT COUNT(*) FROM apex_llm_calls").fetchone()[0] == 3
+    t2 = V.submit_batch(conn, client, _args(submit_batch=True, fallbacks=0, apply=0))
+    assert (t2.up_to_date, t2.would_call) == (3, 2)            # only the two failures go again
+
+
+def test_sync_and_batch_send_identical_params(conn):
+    sys_prompt = V.build_system_prompt() + V.V24_SYSTEM_ADDENDUM
+    p = V.select_prospects(conn, "ids", [41], 1)[0]
+    inp = V.build_inputs(conn, p, 1)
+    req = V.build_request(scorer_version=V.SCORER_VERSION, model=V.DEFAULT_MODEL, effort="high",
+                          max_tokens=V.MAX_TOKENS, fallbacks=False, schema=V.output_schema(),
+                          system_prompt=sys_prompt, user_prompt=inp.user_prompt)
+    params = V.request_params(req, sys_prompt)
+    assert params["model"] == V.DEFAULT_MODEL and params["output_config"]["effort"] == "high"
+    assert params["system"] == sys_prompt and "fallbacks" not in params

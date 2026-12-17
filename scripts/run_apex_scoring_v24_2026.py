@@ -32,6 +32,8 @@ Usage:
     python -m scripts.run_apex_scoring_v24_2026 --batch pilot --apply 1
     python -m scripts.run_apex_scoring_v24_2026 --batch ids --prospect-ids 9,72 --apply 1
     python -m scripts.run_apex_scoring_v24_2026 --batch all --apply 0|1
+    python -m scripts.run_apex_scoring_v24_2026 --batch all --submit-batch --fallbacks 0 --apply 0|1
+    python -m scripts.run_apex_scoring_v24_2026 --collect-batch msgbatch_... --fallbacks 0 --apply 0|1
     python -m scripts.run_apex_scoring_v24_2026 --verify
     python -m scripts.run_apex_scoring_v24_2026 --usage
 
@@ -44,6 +46,12 @@ Flags:
                          request hash, so changing either re-scores.
     --fallbacks 0|1      Server-side refusal fallbacks (default 1).
     --accept-fallback 0|1  Score responses served by a fallback model (default 0).
+    --submit-batch       Send every prospect that needs a new call as one Message Batch
+                         (50% of the synchronous price, results within 24 h). Requires
+                         --fallbacks 0: the Batches API rejects server-side fallbacks.
+                         Stored responses are replayed locally, never resubmitted.
+    --collect-batch ID   Score a finished batch through the same validate/store/write path.
+                         Safe to re-run: written prospects read as UP-TO-DATE.
 """
 from __future__ import annotations
 
@@ -54,6 +62,8 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
 
 from draftos.apex.engine import compute_apex_tier, derive_capital_range, get_versioned_pvc
 from draftos.apex.llm_replay import (
@@ -61,7 +71,9 @@ from draftos.apex.llm_replay import (
     build_request,
     call_model,
     lookup_call,
+    request_params,
     request_sha256,
+    result_from_message,
     store_call,
 )
 from draftos.apex.measurables import load_measurables
@@ -409,10 +421,18 @@ def _parse(text: str | None) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def process_prospect(
-    conn, client, prospect: dict, *, system_prompt: str, schema: dict, args, tally: Tally,
-    state: dict,
-) -> None:
+@dataclass
+class Prepared:
+    inp: "ProspectInputs"
+    label: str
+    request: dict
+    req_sha: str
+    call: object  # stored apex_llm_calls row or None
+
+
+def prepare(conn, prospect: dict, *, system_prompt: str, schema: dict, args, tally: Tally) -> Prepared | None:
+    """Build the request and decide whether this prospect needs work.
+    Returns None when it is up to date, stale without --force, or this is a dry run."""
     inp = build_inputs(conn, prospect, args.season_id)
     label = f"pid={inp.prospect_id} {inp.display_name} ({inp.position})"
     if inp.rejected_measurables:
@@ -437,44 +457,32 @@ def process_prospect(
     if existing and existing["request_sha256"] == req_sha:
         tally.up_to_date += 1
         print(f"  UP-TO-DATE  {label}")
-        return
+        return None
     if existing and not args.force:
         tally.stale_skipped += 1
         print(f"  STALE       {label}: inputs changed since scoring (pass --force to re-score)")
-        return
+        return None
 
     call = lookup_call(conn, req_sha)
     if call is None and not args.apply:
         tally.would_call += 1
         print(f"  WOULD CALL  {label}  prompt={len(inp.user_prompt):,} chars")
-        return
+        return None
     if call is not None and not args.apply:
         tally.replayed += 1
         print(f"  WOULD REPLAY {label}  (stored call {call['call_id']})")
-        return
+        return None
+    return Prepared(inp=inp, label=label, request=request, req_sha=req_sha, call=call)
 
-    new_result: CallResult | None = None
-    if call is None:
-        if args.max_calls is not None and tally.api_calls >= args.max_calls:
-            print(f"  DEFERRED    {label}: --max-calls {args.max_calls} reached")
-            return
-        if tally.api_calls:
-            time.sleep(API_SLEEP_SEC)
-        print(f"  CALLING     {label}  model={args.model} effort={args.effort}")
-        tally.api_calls += 1
-        try:
-            new_result = call_model(client, request, system_prompt)
-        except Exception as e:  # typed SDK errors; fatal ones re-raised below
-            name = type(e).__name__
-            tally.failed += 1
-            tally.failures.append(f"{label}: {name}: {e}")
-            print(f"  [ERROR] {label}: {name}: {e}")
-            if name in ("AuthenticationError", "PermissionDeniedError", "NotFoundError", "BadRequestError"):
-                raise
-            return
+
+def finish(conn, prep: Prepared, *, new_result: CallResult | None, system_prompt: str,
+           args, tally: Tally, state: dict) -> None:
+    """Validate a response (new or replayed), store a new one, and write the score."""
+    inp, label, call = prep.inp, prep.label, prep.call
+    if new_result is not None:
         if new_result.stop_reason != "end_turn" or not new_result.text:
             tally.failed += 1
-            why = new_result.stop_reason + (f"/{new_result.stop_category}" if new_result.stop_category else "")
+            why = str(new_result.stop_reason) + (f"/{new_result.stop_category}" if new_result.stop_category else "")
             tally.failures.append(f"{label}: stop_reason={why}")
             print(f"  [FAIL] {label}: stop_reason={why} (not stored)")
             return
@@ -497,7 +505,7 @@ def process_prospect(
     state["backed_up"] = backup_once(state["backed_up"])
     if new_result is not None:
         call_id = store_call(
-            conn, req_sha=req_sha, request=request, system_prompt=system_prompt,
+            conn, req_sha=prep.req_sha, request=prep.request, system_prompt=system_prompt,
             result=new_result, season_id=args.season_id, prospect_id=inp.prospect_id,
             model_version=MODEL_VERSION,
         )
@@ -527,6 +535,186 @@ def process_prospect(
     tally.written += 1
     print(f"  WRITTEN     {label}: {data['archetype']} raw={score['raw_score']:.1f} "
           f"x {score['pvc']} = {score['apex_composite']} {score['apex_tier']} | {score['capital']}")
+
+
+def process_prospect(
+    conn, client, prospect: dict, *, system_prompt: str, schema: dict, args, tally: Tally,
+    state: dict,
+) -> None:
+    prep = prepare(conn, prospect, system_prompt=system_prompt, schema=schema, args=args, tally=tally)
+    if prep is None:
+        return
+    new_result: CallResult | None = None
+    if prep.call is None:
+        if args.max_calls is not None and tally.api_calls >= args.max_calls:
+            print(f"  DEFERRED    {prep.label}: --max-calls {args.max_calls} reached")
+            return
+        if tally.api_calls:
+            time.sleep(API_SLEEP_SEC)
+        print(f"  CALLING     {prep.label}  model={args.model} effort={args.effort}")
+        tally.api_calls += 1
+        try:
+            new_result = call_model(client, prep.request, system_prompt)
+        except Exception as e:  # typed SDK errors; fatal ones re-raised below
+            name = type(e).__name__
+            tally.failed += 1
+            tally.failures.append(f"{prep.label}: {name}: {e}")
+            print(f"  [ERROR] {prep.label}: {name}: {e}")
+            if name in ("AuthenticationError", "PermissionDeniedError", "NotFoundError", "BadRequestError"):
+                raise
+            return
+    finish(conn, prep, new_result=new_result, system_prompt=system_prompt, args=args,
+           tally=tally, state=state)
+
+
+# ---------------------------------------------------------------------------
+# Message Batches (50% of the synchronous price; results within 24 h)
+# ---------------------------------------------------------------------------
+# The Batches API rejects the server-side `fallbacks` parameter, so batch mode
+# requires --fallbacks 0. `fallbacks` is part of the request hash: a prospect
+# scored synchronously with fallbacks on (the 5 pilot rows) reads as STALE in
+# batch mode and is left alone unless --force. A refused batch request is
+# reported, not stored; re-run those pids synchronously (fallbacks on) if wanted.
+#
+# custom_id = "p<pid>-<first 56 hex of request_sha256>", so --collect-batch needs
+# no local state: each result is matched to the prospect and to the exact request.
+
+BATCH_LOG_DIR = Path(__file__).resolve().parents[1] / "data" / "exports" / "apex_batches"
+
+
+def _custom_id(pid: int, req_sha: str) -> str:
+    return f"p{pid}-{req_sha[:56]}"
+
+
+def _parse_custom_id(cid: str) -> tuple[int, str]:
+    head, sha = cid.split("-", 1)
+    return int(head[1:]), sha
+
+
+def _estimate_per_call(conn, model: str) -> float | None:
+    """Mean synchronous $/call for this model from recorded usage (list price)."""
+    rates = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
+    if model not in rates:
+        return None
+    r = conn.execute(
+        "SELECT COUNT(*) n, SUM(input_tokens) i, SUM(output_tokens) o FROM apex_llm_calls "
+        "WHERE model_requested = ? AND input_tokens IS NOT NULL", (model,),
+    ).fetchone()
+    if not r or not r["n"]:
+        return None
+    ri, ro = rates[model]
+    return (r["i"] * ri + r["o"] * ro) / 1e6 / r["n"]
+
+
+def submit_batch(conn, client, args) -> Tally:
+    if args.fallbacks:
+        raise SystemExit("Batch mode needs --fallbacks 0 (the Batches API rejects server-side fallbacks).")
+    prospects = select_prospects(conn, args.batch, args.prospect_ids, args.season_id)
+    system_prompt = build_system_prompt() + V24_SYSTEM_ADDENDUM
+    schema = output_schema()
+    mode = "APPLY" if args.apply else "DRY RUN"
+    print(f"\nAPEX {MODEL_VERSION} ({SCORER_VERSION}) | BATCH SUBMIT | {mode} | batch={args.batch} | "
+          f"{len(prospects)} prospects | model={args.model} effort={args.effort} | fallbacks=0")
+    tally = Tally()
+    state = {"backed_up": False}
+    to_submit: list[Prepared] = []
+    for p in prospects:
+        prep = prepare(conn, p, system_prompt=system_prompt, schema=schema, args=args, tally=tally)
+        if prep is None:
+            continue
+        if prep.call is not None:  # already paid for: replay now, do not resubmit
+            finish(conn, prep, new_result=None, system_prompt=system_prompt, args=args,
+                   tally=tally, state=state)
+            continue
+        to_submit.append(prep)
+    if args.max_calls is not None:
+        to_submit = to_submit[: args.max_calls]
+
+    n = len(to_submit) if args.apply else tally.would_call
+    if args.max_calls is not None and not args.apply:
+        n = min(n, args.max_calls)
+    per = _estimate_per_call(conn, args.model)
+    est = f"~${per * n * 0.5:,.2f} at 50% batch pricing (sync ~${per * n:,.2f})" if per else "no usage history for this model"
+    print(f"\nRequests to submit: {n} | estimate {est}")
+    print(f"Summary: up-to-date={tally.up_to_date} stale-skipped={tally.stale_skipped} "
+          f"replayed={tally.replayed} written={tally.written} failed={tally.failed}")
+    if not args.apply:
+        print("[DRY RUN] Nothing submitted. Re-run with --apply 1 to submit the batch.")
+        return tally
+    if not to_submit:
+        print("Nothing to submit.")
+        return tally
+
+    requests = [{"custom_id": _custom_id(pr.inp.prospect_id, pr.req_sha),
+                 "params": request_params(pr.request, system_prompt)} for pr in to_submit]
+    batch = client.messages.batches.create(requests=requests)
+    tally.api_calls = len(requests)
+    BATCH_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log = {"batch_id": batch.id, "submitted_at": datetime.now(timezone.utc).isoformat(),
+           "model": args.model, "effort": args.effort, "scorer_version": SCORER_VERSION,
+           "requests": len(requests), "pids": [pr.inp.prospect_id for pr in to_submit]}
+    (BATCH_LOG_DIR / f"{batch.id}.json").write_text(json.dumps(log, indent=2))
+    print(f"\nSUBMITTED batch {batch.id}: {len(requests)} requests "
+          f"(status {getattr(batch, 'processing_status', '?')}).")
+    print(f"Collect with: python -m scripts.run_apex_scoring_v24_2026 --collect-batch {batch.id} "
+          f"--model {args.model} --effort {args.effort} --fallbacks 0 --apply 1")
+    return tally
+
+
+def collect_batch(conn, client, args) -> Tally:
+    """Fetch a finished batch and score its results through the same validate/store/write path."""
+    batch = client.messages.batches.retrieve(args.collect_batch)
+    counts = getattr(batch, "request_counts", None)
+    print(f"\nBatch {batch.id}: status={batch.processing_status} counts={counts}")
+    tally = Tally()
+    if batch.processing_status != "ended":
+        print("Not finished yet. Results arrive within 24 h; run this again later.")
+        return tally
+    if not args.apply:
+        print("[DRY RUN] Batch has ended. Re-run with --apply 1 to score its results.")
+        return tally
+    if args.fallbacks:
+        raise SystemExit("Collect with --fallbacks 0 (the batch was submitted without fallbacks).")
+
+    system_prompt = build_system_prompt() + V24_SYSTEM_ADDENDUM
+    schema = output_schema()
+    state = {"backed_up": False}
+    results = list(client.messages.batches.results(batch.id))
+    pids = sorted({_parse_custom_id(r.custom_id)[0] for r in results})
+    by_pid = {p["prospect_id"]: p for p in select_prospects(conn, "ids", pids, args.season_id)}
+    for r in sorted(results, key=lambda x: x.custom_id):  # results arrive in any order
+        pid, sha_prefix = _parse_custom_id(r.custom_id)
+        rtype = getattr(r.result, "type", None)
+        if pid not in by_pid:
+            tally.failed += 1
+            tally.failures.append(f"pid={pid}: no longer an eligible prospect")
+            print(f"  [SKIP] pid={pid}: no longer an eligible prospect")
+            continue
+        prep = prepare(conn, by_pid[pid], system_prompt=system_prompt, schema=schema, args=args, tally=tally)
+        if prep is None:
+            continue
+        if not prep.req_sha.startswith(sha_prefix):
+            tally.failed += 1
+            tally.failures.append(f"{prep.label}: inputs changed after submission")
+            print(f"  [STALE-INPUT] {prep.label}: inputs changed after the batch was submitted (not stored)")
+            continue
+        if prep.call is not None:
+            finish(conn, prep, new_result=None, system_prompt=system_prompt, args=args, tally=tally, state=state)
+            continue
+        if rtype != "succeeded":
+            tally.failed += 1
+            err = getattr(getattr(r.result, "error", None), "type", None) or rtype
+            tally.failures.append(f"{prep.label}: batch result {err}")
+            print(f"  [FAIL] {prep.label}: batch result {err} (resubmit with --submit-batch)")
+            continue
+        tally.api_calls += 1
+        finish(conn, prep, new_result=result_from_message(r.result.message), system_prompt=system_prompt,
+               args=args, tally=tally, state=state)
+    print(f"\nSummary: results={len(results)} written={tally.written} up-to-date={tally.up_to_date} "
+          f"replayed={tally.replayed} held-fallback={tally.fallback_held} failed={tally.failed}")
+    for f in tally.failures:
+        print(f"  FAILED: {f}")
+    return tally
 
 
 def run(conn, client, args) -> Tally:
@@ -657,6 +845,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--season-id", type=int, default=SEASON_ID)
     ap.add_argument("--verify", action="store_true")
     ap.add_argument("--usage", action="store_true")
+    ap.add_argument("--submit-batch", action="store_true",
+                    help="Submit the selected prospects as one Message Batch (50%% price, needs --fallbacks 0)")
+    ap.add_argument("--collect-batch", metavar="BATCH_ID",
+                    help="Score the results of a submitted batch (run after it has ended)")
     args = ap.parse_args(argv)
 
     with connect() as conn:
@@ -674,10 +866,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.usage:
             usage(conn)
             return 0
+        if args.collect_batch:
+            client = _make_client(True)  # reading batch status is free; scoring still needs --apply 1
+            tally = collect_batch(conn, client, args)
+            return 1 if tally.failed else 0
         if not args.batch:
-            ap.error("--batch is required unless --verify or --usage")
+            ap.error("--batch is required unless --verify, --usage or --collect-batch")
         client = _make_client(bool(args.apply))
-        tally = run(conn, client, args)
+        tally = submit_batch(conn, client, args) if args.submit_batch else run(conn, client, args)
     return 1 if tally.failed else 0
 
 
