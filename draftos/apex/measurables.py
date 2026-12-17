@@ -7,15 +7,23 @@ field by field, and refuses to pass an implausible value to the model.
 Why (Session 125 review, finding D-measurables):
   - bigboard_2026 stores height in scout notation (6011 = 6'1 1/8"), which the v2.3
     prompt rendered as 500'11".
-  - bigboard_2026 timed and jump columns are shifted one column to the right
-    (forty holds the vertical, 10-yd holds the forty, ...). Ty Simpson's v2.3 prompt
-    said 40yd = 34.5.
+  - Some bigboard_2026 rows have their timed and jump columns shifted (the forty
+    column holds a vertical or broad jump). Ty Simpson's v2.3 prompt said 40yd = 34.5.
+    The shift is per row, not per column (pre-batch review, Session 127): 43 of 611
+    rows with a forty have one outside the plausible range. On the unshifted rows,
+    where jfosterfilm_2026 has the same field, bigboard agrees within tolerance on
+    forty 170/173, 10-yd 168/168, broad 85/85 and vertical 90/100, but on shuttle only
+    87/137 and 3-cone 79/128.
 
 Rules:
   1. jfosterfilm_2026 is the primary source for every field.
-  2. bigboard_2026 may fill size fields only (height after scout-notation conversion,
-     weight, arm, wingspan, hand). Its timed and jump fields are never used.
-  3. Every value must fall inside PLAUSIBLE_RANGES or it is reported as unknown.
+  2. bigboard_2026 fills size fields (height after scout-notation conversion, weight,
+     arm, wingspan, hand) when jfosterfilm has no plausible value.
+  3. bigboard_2026 fills forty, 10-yd, vertical and broad (BIGBOARD_TIMED_FALLBACK)
+     only when its row is unshifted, i.e. that row's forty is itself plausible.
+     A shifted row contributes no timed or jump field. Shuttle and 3-cone never come
+     from bigboard_2026 (agreement too low to trust).
+  4. Every value must fall inside PLAUSIBLE_RANGES or it is reported as unknown.
 """
 from __future__ import annotations
 
@@ -27,6 +35,8 @@ TIMED_FIELDS = (
     "ten_yard_split", "forty_yard_dash", "shuttle", "three_cone",
     "vertical_jump", "broad_jump",
 )
+# bigboard timed/jump fields that agree with jfosterfilm on unshifted rows.
+BIGBOARD_TIMED_FALLBACK = ("forty_yard_dash", "ten_yard_split", "vertical_jump", "broad_jump")
 SCORE_FIELDS = ("ath_score", "speed_score", "acc_score", "agi_score", "size_score", "prod_score")
 
 PLAUSIBLE_RANGES: dict[str, tuple[float, float]] = {
@@ -68,6 +78,11 @@ def plausible(field: str, value) -> bool:
         return False
 
 
+def bigboard_row_unshifted(row: dict) -> bool:
+    """A bigboard_2026 row's timed columns are aligned only if its forty is plausible."""
+    return plausible("forty_yard_dash", row.get("forty_yard_dash"))
+
+
 def merge_measurables(rows: list[dict]) -> tuple[dict, dict, list[str]]:
     """
     rows: prospect_measurables rows (dicts) for one prospect/season.
@@ -79,6 +94,7 @@ def merge_measurables(rows: list[dict]) -> tuple[dict, dict, list[str]]:
     by_source = {r["source"]: r for r in rows}
     primary = by_source.get(PRIMARY_SOURCE) or {}
     size_src = by_source.get(SIZE_ONLY_SOURCE) or {}
+    bigboard_timed_ok = bool(size_src) and bigboard_row_unshifted(size_src)
 
     values: dict = {}
     sources: dict = {}
@@ -91,6 +107,8 @@ def merge_measurables(rows: list[dict]) -> tuple[dict, dict, list[str]]:
             if field == "height_in":
                 raw = scout_height_to_inches(raw)
             candidates.append((SIZE_ONLY_SOURCE, raw))
+        elif field in BIGBOARD_TIMED_FALLBACK and bigboard_timed_ok:
+            candidates.append((SIZE_ONLY_SOURCE, size_src.get(field)))
         values[field] = None
         for src, val in candidates:
             if val is None:

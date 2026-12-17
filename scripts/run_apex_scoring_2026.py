@@ -194,6 +194,11 @@ TOP50_POSITION_OVERRIDES: dict[int, str] = {
     16:   "ILB",   # Arvell Reese — S71: ILB-3 mechanism confirmed; DB=EDGE is S62 consolidation artifact
     # 18: removed S62 — Gabe Jacas PID consolidated; position_group=EDGE in DB
     20:   "ILB",   # Josiah Trotter    (Missouri)
+    # RB/WR hybrid -> RB (Session 127 pre-batch review). Navy; ranking sources label him
+    # RB (bnbfootball, cbssports, pfsn, drafttek), FB (pff) and WR (nfldraftbuzz) only once;
+    # drafted R7 #230 (PIT) as an RB/WR. position_raw=WR sent v2.3/v2.4 to the WR library
+    # (v2.3 WR-1 Route Technician 67.8). The pre-R1 ILB-2 score was a ghost LB PID (213).
+    4032: "RB",    # Eli Heidenreich   (Navy)
 }
 
 
@@ -340,6 +345,18 @@ NON_2026_PROSPECT_PIDS: frozenset[int] = frozenset({
 ARCHETYPE_OVERRIDES: dict[int, dict] = {
     # Keys rebuilt Session 15: all IDs verified against current DB (post-Session 12 rebuild).
     # Previous keys used stale pre-rebuild IDs; all 8 entries corrected here.
+    # Eli Heidenreich (pid=4032) — Session 127 pre-batch review. Direction only, NOT forced:
+    # the scorer picks the RB archetype by mechanism. Carries no capital override.
+    4032: {
+        "archetype_direction": (
+            "Position: RB (RB/WR hybrid). Most ranking sources list him as RB, one as FB and "
+            "one as WR, and he was drafted as an RB/WR. Evaluate him in the RB library by how "
+            "he wins as a ball carrier AND as a receiver; weigh both roles. RB-4 Chess Piece "
+            "(multi-role runner + receiver + protector) is the archetype to test first, but "
+            "assign whichever RB archetype the evidence supports. Do not score him as a "
+            "linebacker: earlier LB scores came from a duplicate record, not his play."
+        ),
+    },
     16: {
         # Arvell Reese — ILB-3 Run-First Enforcer. PROSPECT_HANDOFF_BLOCK applied S110.
         # Pipeline history: DB=EDGE (S62 consolidation artifact).

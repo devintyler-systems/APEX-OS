@@ -37,21 +37,45 @@ def test_scout_height_conversion():
     assert M.scout_height_to_inches(73.5) == 73.5      # already inches
 
 
-def test_merge_prefers_jfosterfilm_and_never_uses_bigboard_timed_fields():
+def test_merge_prefers_jfosterfilm_and_refuses_shifted_bigboard_rows():
     rows = [
         {"source": "jfosterfilm_2026", "height_in": 73.0, "weight_lbs": 211, "arm_length": None,
          "wingspan": 76.5, "hand_size": 9.38, "forty_yard_dash": 34.5, "vertical_jump": 34.5},
+        # shifted row: its forty column holds a jump, so none of its timed fields count
         {"source": "bigboard_2026", "height_in": 6011.0, "weight_lbs": 215, "arm_length": 31.25,
-         "wingspan": 5.27, "hand_size": 9.5, "forty_yard_dash": 4.6, "ten_yard_split": 1.6},
+         "wingspan": 5.27, "hand_size": 9.5, "forty_yard_dash": 34.5, "ten_yard_split": 4.77},
     ]
     values, sources, rejected = M.merge_measurables(rows)
     assert values["height_in"] == 73.0 and sources["height_in"] == "jfosterfilm_2026"
     assert values["arm_length"] == 31.25 and sources["arm_length"] == "bigboard_2026"
-    assert values["forty_yard_dash"] is None                 # 34.5 refused, bigboard never used
-    assert values["ten_yard_split"] is None                  # bigboard timed field ignored
+    assert values["forty_yard_dash"] is None                 # 34.5 refused from both sources
+    assert values["ten_yard_split"] is None                  # shifted bigboard row ignored
     assert "jfosterfilm_2026.forty_yard_dash=34.5" in rejected
     block = M.render_measurables_block(values, sources)
     assert "40yd=unknown" in block and "34.5s" not in block
+
+
+def test_unshifted_bigboard_row_fills_forty_ten_vert_broad_but_never_agility():
+    rows = [
+        {"source": "bigboard_2026", "height_in": 6056.0, "weight_lbs": 262, "arm_length": 33.5,
+         "forty_yard_dash": 4.75, "ten_yard_split": 1.66, "vertical_jump": 33.0,
+         "broad_jump": 120.0, "shuttle": 4.4, "three_cone": 7.1},
+    ]
+    values, sources, _ = M.merge_measurables(rows)
+    assert values["forty_yard_dash"] == 4.75 and sources["forty_yard_dash"] == "bigboard_2026"
+    assert values["ten_yard_split"] == 1.66
+    assert values["vertical_jump"] == 33.0 and values["broad_jump"] == 120.0
+    assert values["shuttle"] is None and values["three_cone"] is None
+
+
+def test_jfosterfilm_still_wins_over_unshifted_bigboard():
+    rows = [
+        {"source": "jfosterfilm_2026", "forty_yard_dash": 4.58},
+        {"source": "bigboard_2026", "forty_yard_dash": 4.66, "vertical_jump": 36.0},
+    ]
+    values, sources, _ = M.merge_measurables(rows)
+    assert values["forty_yard_dash"] == 4.58 and sources["forty_yard_dash"] == "jfosterfilm_2026"
+    assert values["vertical_jump"] == 36.0 and sources["vertical_jump"] == "bigboard_2026"
 
 
 # ---------------------------------------------------------------------------
