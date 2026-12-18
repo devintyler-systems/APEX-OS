@@ -662,7 +662,7 @@ def submit_batch(conn, client, args) -> Tally:
     log = {"batch_id": batch.id, "submitted_at": datetime.now(timezone.utc).isoformat(),
            "model": args.model, "effort": args.effort, "scorer_version": SCORER_VERSION,
            "requests": len(requests), "pids": [pr.inp.prospect_id for pr in to_submit]}
-    (BATCH_LOG_DIR / f"{batch.id}.json").write_text(json.dumps(log, indent=2))
+    (BATCH_LOG_DIR / f"{batch.id}.json").write_text(json.dumps(log, indent=2), encoding="utf-8")
     print(f"\nSUBMITTED batch {batch.id}: {len(requests)} requests "
           f"(status {getattr(batch, 'processing_status', '?')}).")
     print(f"Collect with: python -m scripts.run_apex_scoring_v24_2026 --collect-batch {batch.id} "

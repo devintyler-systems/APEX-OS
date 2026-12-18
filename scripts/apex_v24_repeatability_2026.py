@@ -123,7 +123,7 @@ def submit(conn, client, args) -> int:
         "batch_id": batch.id, "submitted_at": datetime.now(timezone.utc).isoformat(),
         "model": args.model, "effort": args.effort, "seed": args.seed,
         "pids": [r["inp"].prospect_id for r in picked],
-    }, indent=2))
+    }, indent=2), encoding="utf-8")
     print(f"SUBMITTED {batch.id}: {len(reqs)} requests. Collect with:\n"
           f"  python -m scripts.apex_v24_repeatability_2026 --collect {batch.id}")
     return 0
@@ -175,9 +175,9 @@ def collect(conn, client, args) -> int:
     report = summarize(rows)
     report.update({"batch_id": batch.id, "failures": failures, "rows": rows})
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / f"{batch.id}.json").write_text(json.dumps({**report, "raw_responses": raw}, indent=2, default=str))
+    (OUT_DIR / f"{batch.id}.json").write_text(json.dumps({**report, "raw_responses": raw}, indent=2, default=str), encoding="utf-8")
     md = render_md(report)
-    (OUT_DIR / f"{batch.id}.md").write_text(md)
+    (OUT_DIR / f"{batch.id}.md").write_text(md, encoding="utf-8")
     print(md)
     print(f"Report: {OUT_DIR / (batch.id + '.md')}  (no database writes)")
     return 0
