@@ -251,25 +251,66 @@ def get_team_last_pick(team_id: str, season_id: int = _SEASON_ID) -> int:
 # Remaining board reads (v_draft_targets_remaining_2026 ONLY)
 # ─────────────────────────────────────────────────────────────
 
+def _has_draft_results() -> bool:
+    """True when the draft_results table exists (older or minimal DBs lack it)."""
+    try:
+        with connect() as conn:
+            return conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='draft_results'"
+            ).fetchone() is not None
+    except Exception:
+        return False
+
+
+def _actual_drafted_filter(alias: str, exclude: bool) -> str:
+    """SQL fragment that drops prospects taken in the real draft (draft_results).
+
+    The remaining-board views only subtract drafted_picks_2026, the picks logged by
+    hand in Draft Mode. After the real draft that table can be empty while
+    draft_results holds every pick, so without this filter Best Available still
+    lists players who are already on NFL rosters. Matched on prospect_id and season.
+    """
+    if not exclude or not _has_draft_results():
+        return ""
+    return (
+        f"AND NOT EXISTS (SELECT 1 FROM draft_results dr "
+        f"WHERE dr.prospect_id = {alias}.prospect_id AND dr.season_id = {alias}.season_id)"
+    )
+
+
+def get_actual_drafted_pids(season_id: int = _SEASON_ID) -> set[int]:
+    """prospect_ids taken in the real draft (draft_results) for the season."""
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT prospect_id FROM draft_results WHERE season_id = ?", (season_id,)
+            ).fetchall()
+            return {int(r["prospect_id"]) for r in rows}
+    except Exception:
+        return set()
+
 def search_available_prospects(name_search: str = "",
                                 season_id: int = _SEASON_ID,
-                                limit: int = 100) -> list[dict]:
+                                limit: int = 100,
+                                exclude_actual_drafted: bool = True) -> list[dict]:
     """
     Return DISTINCT available prospects matching name_search.
     Source: v_draft_targets_remaining_2026 + prospects.
     Ordered by consensus_rank ASC.
     """
+    xd = _actual_drafted_filter("r", exclude_actual_drafted)
     try:
         with connect() as conn:
             if name_search.strip():
                 pattern = f"%{name_search.strip()}%"
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT DISTINCT r.prospect_id, p.display_name, p.position_group,
                            r.consensus_rank
                     FROM v_draft_targets_remaining_2026 r
                     JOIN prospects p ON p.prospect_id = r.prospect_id
                     WHERE r.season_id = ?
+                      {xd}
                       AND p.display_name LIKE ? COLLATE NOCASE
                     ORDER BY r.consensus_rank ASC
                     LIMIT ?
@@ -278,12 +319,13 @@ def search_available_prospects(name_search: str = "",
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT DISTINCT r.prospect_id, p.display_name, p.position_group,
                            r.consensus_rank
                     FROM v_draft_targets_remaining_2026 r
                     JOIN prospects p ON p.prospect_id = r.prospect_id
                     WHERE r.season_id = ?
+                      {xd}
                     ORDER BY r.consensus_rank ASC
                     LIMIT ?
                     """,
@@ -301,6 +343,7 @@ def get_remaining_board(
     sort_by: str = "consensus",           # 'consensus' | 'apex' | 'fit'
     limit: int = 100,
     season_id: int = _SEASON_ID,
+    exclude_actual_drafted: bool = True,
 ) -> list[dict]:
     """
     DISTINCT available prospects from v_draft_targets_remaining_2026.
@@ -312,6 +355,9 @@ def get_remaining_board(
     """
     conditions = ["r.season_id = ?"]
     params: list = [season_id]
+    _xd = _actual_drafted_filter("r", exclude_actual_drafted)
+    if _xd:
+        conditions.append(_xd[len("AND "):])
 
     if position_filter:
         placeholders = ",".join("?" * len(position_filter))
@@ -388,6 +434,7 @@ def get_team_fits(
     tier_filter: str | None = None,   # 'STRONG', 'IDEAL' — filter to this tier or better
     limit: int = 25,
     season_id: int = _SEASON_ID,
+    exclude_actual_drafted: bool = True,
 ) -> list[dict]:
     """
     Best remaining fits for a specific team.
@@ -395,6 +442,9 @@ def get_team_fits(
     """
     conditions = ["r.team_id = ?", "r.season_id = ?"]
     params: list = [team_id, season_id]
+    _xd = _actual_drafted_filter("r", exclude_actual_drafted)
+    if _xd:
+        conditions.append(_xd[len("AND "):])
 
     if position_filter:
         placeholders = ",".join("?" * len(position_filter))
@@ -450,6 +500,7 @@ def get_value_plays(
     team_id: str | None = None,
     limit: int = 15,
     season_id: int = _SEASON_ID,
+    exclude_actual_drafted: bool = True,
 ) -> list[dict]:
     """
     APEX_HIGH prospects still available — best value plays.
@@ -457,11 +508,12 @@ def get_value_plays(
     Otherwise: DISTINCT prospects with APEX_HIGH flag.
     Ordered by apex_rank ASC (model-bullish = lower apex rank vs consensus).
     """
+    xd = _actual_drafted_filter("r", exclude_actual_drafted)
     try:
         with connect() as conn:
             if team_id:
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT
                         r.prospect_id,
                         p.display_name,
@@ -481,6 +533,7 @@ def get_value_plays(
                     WHERE r.season_id      = ?
                       AND r.team_id        = ?
                       AND r.divergence_flag = 'APEX_HIGH'
+                      {xd}
                     ORDER BY r.apex_rank ASC, r.fit_score DESC
                     LIMIT ?
                     """,
@@ -488,7 +541,7 @@ def get_value_plays(
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT DISTINCT
                         r.prospect_id,
                         p.display_name,
@@ -505,6 +558,7 @@ def get_value_plays(
                     JOIN prospects p ON p.prospect_id = r.prospect_id
                     WHERE r.season_id       = ?
                       AND r.divergence_flag  = 'APEX_HIGH'
+                      {xd}
                     ORDER BY r.apex_rank ASC
                     LIMIT ?
                     """,
@@ -520,6 +574,7 @@ def get_pick_window_targets(
     pick_numbers: list[int],
     limit: int = 20,
     season_id: int = _SEASON_ID,
+    exclude_actual_drafted: bool = True,
 ) -> list[dict]:
     """
     Prospects available at the team's upcoming pick positions.
@@ -566,6 +621,7 @@ def get_pick_window_targets(
                 WHERE r.team_id  = ?
                   AND r.season_id = ?
                   AND ({capital_conditions})
+                  {_actual_drafted_filter("r", exclude_actual_drafted)}
                 ORDER BY
                     CASE r.fit_tier WHEN 'IDEAL' THEN 1 WHEN 'STRONG' THEN 2 WHEN 'VIABLE' THEN 3 ELSE 9 END ASC,
                     r.fit_score DESC,
@@ -684,6 +740,7 @@ def get_draft_remaining_board(
     conn=None,
     seasonid: int = _SEASON_ID,
     limit: int = 300,
+    exclude_actual_drafted: bool = True,
 ) -> list[dict]:
     """
     All remaining (not-yet-drafted) prospects as a flat list ordered for the
@@ -703,7 +760,7 @@ def get_draft_remaining_board(
     try:
         with connect() as _conn:
             rows = _conn.execute(
-                """
+                f"""
                 SELECT DISTINCT
                     r.prospect_id,
                     p.display_name,
@@ -718,6 +775,7 @@ def get_draft_remaining_board(
                 FROM v_draft_remaining_2026 r
                 JOIN prospects p ON p.prospect_id = r.prospect_id
                 WHERE r.season_id = ?
+                  {_actual_drafted_filter("r", exclude_actual_drafted)}
                 ORDER BY
                     r.apex_rank ASC NULLS LAST,
                     r.consensus_rank ASC NULLS LAST,
@@ -736,6 +794,7 @@ def get_draft_team_board(
     team_code: str = "",
     seasonid: int = _SEASON_ID,
     limit: int = 50,
+    exclude_actual_drafted: bool = True,
 ) -> list[dict]:
     """
     Per-team remaining best-available board ordered for team-specific decision making.
@@ -757,7 +816,7 @@ def get_draft_team_board(
     try:
         with connect() as _conn:
             rows = _conn.execute(
-                """
+                f"""
                 SELECT
                     b.prospect_id,
                     b.team_id,
@@ -788,6 +847,7 @@ def get_draft_team_board(
                 JOIN prospects p ON p.prospect_id = b.prospect_id
                 WHERE b.season_id = ?
                   AND b.team_id   = ?
+                  {_actual_drafted_filter("b", exclude_actual_drafted)}
                 ORDER BY
                     CASE b.fit_band WHEN 'A' THEN 1 WHEN 'B' THEN 2 WHEN 'C' THEN 3 ELSE 9 END ASC,
                     CASE b.fit_tier WHEN 'IDEAL' THEN 1 WHEN 'STRONG' THEN 2 WHEN 'VIABLE' THEN 3 ELSE 9 END ASC,
@@ -1103,6 +1163,7 @@ def get_remaining_board_sandbox(
     sort_by: str = "consensus",
     limit: int = 100,
     season_id: int = _SEASON_ID,
+    exclude_actual_drafted: bool = True,
 ) -> list[dict]:
     """
     Remaining board with sandbox overlay applied.
@@ -1125,6 +1186,7 @@ def get_remaining_board_sandbox(
         sort_by=sort_by,
         limit=limit + 500,   # over-fetch so sandbox filtering doesn't starve the result
         season_id=season_id,
+        exclude_actual_drafted=exclude_actual_drafted,
     )
 
     # Overlay: remove sandbox-drafted prospects
@@ -1139,6 +1201,7 @@ def get_draft_remaining_board_sandbox(
     sandbox_id: str,
     season_id: int = _SEASON_ID,
     limit: int = 300,
+    exclude_actual_drafted: bool = True,
 ) -> list[dict]:
     """
     Spec-path remaining board (get_draft_remaining_board) with sandbox overlay.
@@ -1148,7 +1211,9 @@ def get_draft_remaining_board_sandbox(
 
     Precedence: canonical picks excluded first (via view), sandbox picks excluded second.
     """
-    rows = get_draft_remaining_board(seasonid=season_id, limit=limit + 500)
+    rows = get_draft_remaining_board(
+        seasonid=season_id, limit=limit + 500, exclude_actual_drafted=exclude_actual_drafted
+    )
 
     sandbox_pids = get_sandbox_drafted_pids(sandbox_id, season_id)
     if sandbox_pids:
