@@ -130,3 +130,21 @@ def test_changed_archetype_is_counted(conn, tmp_path, monkeypatch):
     R.collect(conn, client, _args(collect="msgbatch_rep"))
     rep = json.loads((tmp_path / "out" / "msgbatch_rep.json").read_text())
     assert rep["n"] == 4 and rep["same_archetype"] == 0.75 and rep["raw_diff_max_abs"] == 3
+
+
+def test_report_files_are_written_as_utf8(conn, tmp_path, monkeypatch):
+    # Windows defaults to cp1252, which cannot encode the arrow in the report:
+    # every text write must name its encoding.
+    real = Path.write_text
+
+    def strict(self, data, encoding=None, *a, **kw):
+        assert encoding == "utf-8", f"{self.name} written without encoding='utf-8'"
+        return real(self, data, encoding, *a, **kw)
+
+    monkeypatch.setattr(Path, "write_text", strict)
+    monkeypatch.setattr(R, "OUT_DIR", tmp_path / "out")
+    client = EchoBatchClient(conn)
+    R.submit(conn, client, _args(n=2))
+    client.mutate = lambda pid, d: {**d, "raw_score": float(d["raw_score"]) + 1}
+    R.collect(conn, client, _args(collect="msgbatch_rep"))
+    assert "\u2192" in (tmp_path / "out" / "msgbatch_rep.md").read_text(encoding="utf-8")
