@@ -25,6 +25,7 @@ from scripts import run_apex_scoring_v24_2026 as V
 ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / "data" / "edge" / "draftos.sqlite"
 MIGRATION = ROOT / "draftos" / "db" / "migrations" / "0063_apex_v24_reproducibility.sql"
+MIGRATION_0064 = ROOT / "draftos" / "db" / "migrations" / "0064_apex_v24_borderline_capital.sql"
 
 
 # ---------------------------------------------------------------------------
@@ -105,6 +106,8 @@ def conn(tmp_path, monkeypatch):
         c.executescript("\n".join(
             ln for ln in MIGRATION.read_text().splitlines() if not ln.startswith("ALTER TABLE")
         ))
+    if "tier_borderline" not in {r[1] for r in c.execute("PRAGMA table_info(apex_scores)")}:
+        c.executescript(MIGRATION_0064.read_text())
     monkeypatch.setattr(V, "backup_once", lambda done: True)
     monkeypatch.setattr(V, "API_SLEEP_SEC", 0)
     yield c
@@ -377,3 +380,41 @@ def test_override_eval_confidence_values_are_canonical():
     bad = {pid: o.get("eval_confidence") for pid, o in V.v23.ARCHETYPE_OVERRIDES.items()
            if o.get("eval_confidence") is not None and o.get("eval_confidence") not in V._CONFIDENCE}
     assert bad == {}
+
+
+# ---------------------------------------------------------------------------
+# S127: borderline tier flag + capital from the composite (migration 0064)
+# ---------------------------------------------------------------------------
+
+def test_tier_borderline_band():
+    from draftos.apex.engine import tier_borderline
+    assert tier_borderline(80.5) is None
+    assert tier_borderline(70.9) == "DAY1/DAY2" and tier_borderline(69.0) == "DAY1/DAY2"
+    assert tier_borderline(68.0) is None                     # exactly 2.0 away: outside the band
+    assert tier_borderline(55.9) == "DAY2/DAY3" and tier_borderline(86.0) == "ELITE/DAY1"
+    assert tier_borderline(None) is None and tier_borderline(5.0) is None
+
+
+def test_capital_comes_from_composite_and_override_is_kept_as_note(conn):
+    data = _valid_response("CB", "CB-1", raw=82.1)
+    s = V.compute_score(conn, data, "CB", "R1 Picks 12-22")
+    from draftos.apex.engine import derive_capital_range
+    assert s["capital"] == derive_capital_range(s["apex_composite"])
+    assert s["analyst_capital"] == "R1 Picks 12-22"
+    assert s["tier_borderline"] is None
+
+
+def test_rewrite_stored_updates_capital_once_and_logs_it(conn, monkeypatch):
+    V.run(conn, _pilot_client(conn), _args())                  # write pilot rows under the new policy
+    pid = conn.execute("SELECT prospect_id FROM apex_scores WHERE model_version='apex_v2.4' LIMIT 1").fetchone()[0]
+    conn.execute("UPDATE apex_scores SET capital_adjusted='STALE', capital_base='STALE', tier_borderline=NULL "
+                 "WHERE prospect_id=? AND model_version='apex_v2.4'", (pid,))
+    conn.commit()
+    assert V.verify(conn)                                      # drift is reported
+    before = conn.execute("SELECT count(*) FROM override_log WHERE override_type='CAPITAL_POLICY_V24'").fetchone()[0]
+    changes = V.rewrite_stored(conn, _args(apply=1))
+    assert [c["pid"] for c in changes] == [pid]
+    after = conn.execute("SELECT count(*) FROM override_log WHERE override_type='CAPITAL_POLICY_V24'").fetchone()[0]
+    assert after == before + 1
+    assert V.verify(conn) == []
+    assert V.rewrite_stored(conn, _args(apply=1)) == []         # idempotent

@@ -92,7 +92,8 @@ you are looking at, the DB wins (see Snapshot Authority Hierarchy) — update th
 - Migrations applied: 65 rows in `meta_migrations`, numbered 0001–0063. Prefixes 0002–0005, 0008, 0009, 0049 and
   0062 are each used by more than one migration (`0062_consensus_benchmarks`, `0062_predraft_baseline_2026`).
   `0063_apex_v24_reproducibility` adds `pvc_position_versions`, `apex_prompt_texts`, `apex_llm_calls` (write-once)
-  and provenance columns on `apex_scores`. **Next migration: 0064.** Two sessions have written to this repo concurrently — pull before adding one.
+  and provenance columns on `apex_scores`. `0064_apex_v24_borderline_capital` adds `apex_scores.tier_borderline` and
+  `analyst_capital` (v2.4 rows only). **Next migration: 0065.** Two sessions have written to this repo concurrently — pull before adding one.
 - **Post-draft audit baseline = `0062_predraft_baseline_2026` (authoritative).** Write-once tables
   `predraft_baseline_meta_2026`, `apex_predraft_2026` (358 rows, all model versions) and `consensus_predraft_2026`
   (997 rows), copied from the DB at commit 9d699b7 (blob hash pinned), every row before Round 1 started
@@ -326,7 +327,7 @@ Source of truth for the next milestone is STATE_SNAPSHOT.md `## Next Milestone`.
    (`scripts/grade_draft_vs_baseline_2026.py`). draft_results covers 252/257 picks. Review premium-position misses
    (Ty Simpson, Brandon Cisse, Colton Hood, Zion Young) by mechanism; fix Eli Heidenreich (WR scored ILB-2).
 3. **Narrative integrity** — review APEX strengths/red_flags/signature_play for unverifiable facts before distributing Draft Cards.
-4. **bigboard_2026 height_in migration** (0064) — additive fix for scout-notation heights.
+4. **bigboard_2026 height_in migration** (0065) — additive fix for scout-notation heights.
 5. **prospect_comps expansion** — 5 rows today; seed from historical_comps (358) by mechanism.
 6. **Wire new layers into run_weekly_update.py** — team-fit rebuild, Draft Card export (production-ready definition).
 

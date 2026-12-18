@@ -123,6 +123,25 @@ def get_versioned_pvc(conn, weights_version: str, position: str) -> float:
     return float(row[0])
 
 
+# Run-to-run noise band for tier calls (Session 127 repeatability test: identical v2.4
+# requests moved raw scores 1.8 points on average and changed the tier on 5 of 20, all near a
+# cutoff). A composite within this many points of a cutoff is flagged borderline.
+BORDERLINE_BAND = 2.0
+
+
+def tier_borderline(apex_composite: float | None, band: float = BORDERLINE_BAND) -> str | None:
+    """'UPPER/LOWER' tiers when the composite sits within `band` of a cutoff, else None.
+
+    80.5 -> None; 70.9 -> 'DAY1/DAY2'; 69.0 -> 'DAY1/DAY2'.
+    """
+    if apex_composite is None:
+        return None
+    for i, (tier, floor) in enumerate(TIER_THRESHOLDS[:-1]):
+        if abs(apex_composite - floor) < band:
+            return f"{tier}/{TIER_THRESHOLDS[i + 1][0]}"
+    return None
+
+
 def compute_apex_tier(apex_composite: float) -> str:
     """Map composite score to draft-capital tier label."""
     for tier, floor in TIER_THRESHOLDS:

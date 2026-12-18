@@ -36,6 +36,7 @@ Usage:
     python -m scripts.run_apex_scoring_v24_2026 --collect-batch msgbatch_... --fallbacks 0 --apply 0|1
     python -m scripts.run_apex_scoring_v24_2026 --verify
     python -m scripts.run_apex_scoring_v24_2026 --usage
+    python -m scripts.run_apex_scoring_v24_2026 --rewrite-stored --apply 0|1   # capital / borderline (no API)
 
 Flags:
     --apply 0|1          0 = dry run: builds every prompt, reports up-to-date /
@@ -65,7 +66,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from draftos.apex.engine import compute_apex_tier, derive_capital_range, get_versioned_pvc
+from draftos.apex.engine import compute_apex_tier, derive_capital_range, get_versioned_pvc, tier_borderline
 from draftos.apex.llm_replay import (
     CallResult,
     build_request,
@@ -210,17 +211,24 @@ def validate_v24(data: dict, position: str, forced_code: str | None) -> list[str
 
 
 def compute_score(conn, data: dict, position: str, override_capital: str | None) -> dict:
-    """Pure: stored response + frozen PVC -> score fields. Used for writes and --verify."""
+    """Pure: stored response + frozen PVC -> score fields. Used for writes and --verify.
+
+    Capital policy (Session 127, migration 0064): capital comes from the composite. An analyst
+    override's capital_range was written before the draft; it is kept as analyst_capital (a note)
+    and no longer replaces the derived range. tier_borderline flags composites within
+    BORDERLINE_BAND of a tier cutoff.
+    """
     raw = float(data["raw_score"])
     pvc = get_versioned_pvc(conn, WEIGHTS_VERSION, position)
     composite = round(raw * pvc, 1)
-    capital = override_capital or derive_capital_range(composite)
     return {
         "raw_score": raw,
         "pvc": pvc,
         "apex_composite": composite,
         "apex_tier": compute_apex_tier(composite),
-        "capital": capital,
+        "capital": derive_capital_range(composite),
+        "analyst_capital": override_capital,
+        "tier_borderline": tier_borderline(composite),
     }
 
 
@@ -530,6 +538,7 @@ def finish(conn, prep: Prepared, *, new_result: CallResult | None, system_prompt
         apex_data=data, apex_composite=score["apex_composite"], apex_tier=score["apex_tier"],
         pvc=score["pvc"], ras_score=inp.ras_score, llm_call_id=call_id,
         weights_version=WEIGHTS_VERSION, scorer_version=SCORER_VERSION,
+        tier_borderline=score["tier_borderline"], analyst_capital=score["analyst_capital"],
     )
     conn.commit()
     tally.written += 1
@@ -781,13 +790,91 @@ def verify(conn, season_id: int = SEASON_ID) -> list[str]:
         s = compute_score(conn, data, position, override_capital)
         for k_row, k_s in (("raw_score", "raw_score"), ("pvc", "pvc"),
                            ("apex_composite", "apex_composite"), ("apex_tier", "apex_tier"),
-                           ("capital_adjusted", "capital")):
+                           ("capital_base", "capital"), ("capital_adjusted", "capital"),
+                           ("tier_borderline", "tier_borderline"),
+                           ("analyst_capital", "analyst_capital")):
             if r[k_row] != s[k_s]:
                 problems.append(f"pid={pid}: {k_row} row={r[k_row]!r} replay={s[k_s]!r}")
         if r["matched_archetype"] != data.get("archetype"):
             problems.append(f"pid={pid}: archetype row={r['matched_archetype']!r} replay={data.get('archetype')!r}")
     print(f"v2.4 rows checked: {len(rows)} | problems: {len(problems)}")
     return problems
+
+
+CAPITAL_POLICY_RATIONALE = (
+    "S127 v2.4 capital policy (migration 0064): capital_base/capital_adjusted derived from the "
+    "v2.4 composite; the analyst pre-draft capital_range is kept in analyst_capital as a note. "
+    "tier_borderline flags composites within BORDERLINE_BAND of a tier cutoff."
+)
+
+
+def rewrite_stored(conn, args) -> list[dict]:
+    """Bring stored v2.4 rows in line with compute_score. No API call; composite and tier never
+    change (same response, same PVC). Logs every capital change in override_log."""
+    rows = conn.execute(
+        """
+        SELECT a.*, p.position_group, p.position_raw, p.display_name
+        FROM apex_scores a JOIN prospects p ON p.prospect_id = a.prospect_id
+        WHERE a.season_id = ? AND a.model_version = ? ORDER BY a.apex_composite DESC
+        """,
+        (args.season_id, MODEL_VERSION),
+    ).fetchall()
+    changes: list[dict] = []
+    for r in rows:
+        pid = r["prospect_id"]
+        call = conn.execute("SELECT response_text FROM apex_llm_calls WHERE call_id=?",
+                            (r["llm_call_id"],)).fetchone()
+        data = _parse(call["response_text"]) if call else None
+        if data is None:
+            print(f"  [SKIP] pid={pid}: no stored response")
+            continue
+        position = v23._resolve_position(pid, r["position_group"], r["position_raw"])
+        override_capital = (v23.ARCHETYPE_OVERRIDES.get(pid) or {}).get("capital_range")
+        s = compute_score(conn, data, position, override_capital)
+        if (r["apex_composite"], r["apex_tier"]) != (s["apex_composite"], s["apex_tier"]):
+            print(f"  [SKIP] pid={pid}: composite/tier differ from replay; run --verify")
+            continue
+        new = {"capital_base": s["capital"], "capital_adjusted": s["capital"],
+               "tier_borderline": s["tier_borderline"], "analyst_capital": s["analyst_capital"]}
+        if all(r[k] == v for k, v in new.items()):
+            continue
+        changes.append({"pid": pid, "name": r["display_name"], "composite": r["apex_composite"],
+                        "tier": r["apex_tier"], "old_capital": r["capital_adjusted"], **new})
+
+    cap = [c for c in changes if c["old_capital"] != c["capital_adjusted"]]
+    flagged = sum(1 for r in rows if tier_borderline(r["apex_composite"]))
+    print(f"\nv2.4 rows: {len(rows)} | rows to update: {len(changes)} | capital changes: {len(cap)} "
+          f"| borderline tiers: {flagged}")
+    for c in cap:
+        print(f"  CAPITAL  pid={c['pid']:<5} {c['name']:<24} {c['composite']:>5} {c['tier']:<6} "
+              f"{c['old_capital']!r} -> {c['capital_adjusted']!r}")
+    if not args.apply:
+        print("[DRY RUN] No writes. Re-run with --apply 1.")
+        return changes
+    if not changes:
+        print("Nothing to update.")
+        return changes
+    backup_once(False)
+    now = datetime.now(timezone.utc).isoformat()
+    for c in changes:
+        conn.execute(
+            """UPDATE apex_scores SET capital_base=?, capital_adjusted=?, tier_borderline=?,
+               analyst_capital=? WHERE prospect_id=? AND season_id=? AND model_version=?""",
+            (c["capital_base"], c["capital_adjusted"], c["tier_borderline"], c["analyst_capital"],
+             c["pid"], args.season_id, MODEL_VERSION),
+        )
+        if c["old_capital"] != c["capital_adjusted"]:
+            conn.execute(
+                "INSERT INTO override_log (prospect_id, season_id, model_version, override_type, "
+                "field_changed, old_value, new_value, magnitude, rationale, applied_at, applied_by) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (c["pid"], args.season_id, MODEL_VERSION, "CAPITAL_POLICY_V24", "capital_adjusted",
+                 c["old_capital"], c["capital_adjusted"], None, CAPITAL_POLICY_RATIONALE, now,
+                 "run_apex_scoring_v24_2026 --rewrite-stored"),
+            )
+    conn.commit()
+    print(f"Updated {len(changes)} rows; {len(cap)} override_log rows (CAPITAL_POLICY_V24).")
+    return changes
 
 
 def usage(conn) -> None:
@@ -847,6 +934,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--usage", action="store_true")
     ap.add_argument("--submit-batch", action="store_true",
                     help="Submit the selected prospects as one Message Batch (50%% price, needs --fallbacks 0)")
+    ap.add_argument("--rewrite-stored", action="store_true",
+                    help="Recompute capital / tier_borderline / analyst_capital on stored v2.4 rows (no API)")
     ap.add_argument("--collect-batch", metavar="BATCH_ID",
                     help="Score the results of a submitted batch (run after it has ended)")
     args = ap.parse_args(argv)
@@ -857,6 +946,13 @@ def main(argv: list[str] | None = None) -> int:
         ).fetchone() is None:
             print("ERROR: migration 0063 not applied. Run: python -m draftos.db.migrate")
             return 2
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(apex_scores)")}
+        if "tier_borderline" not in cols:
+            print("ERROR: migration 0064 not applied. Run: python -m draftos.db.migrate")
+            return 2
+        if args.rewrite_stored:
+            rewrite_stored(conn, args)
+            return 0
         if args.verify:
             problems = verify(conn, args.season_id)
             for p in problems:
