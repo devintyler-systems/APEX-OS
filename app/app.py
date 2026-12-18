@@ -2381,8 +2381,23 @@ def render_draft_mode(conn=None) -> None:
     _pick_ownership = dm_get_all_pick_ownership(seasonid=1)
     _next_up_team   = _pick_ownership.get(_overall)  # team on the clock per capital map
 
+    # ── Real-draft filter ────────────────────────────────────────────────────
+    # The remaining-board views subtract only picks logged here (drafted_picks_2026).
+    # Players taken in the real draft (draft_results) are dropped by default so
+    # Best Available never recommends someone already on an NFL roster. Turn the
+    # switch off to mock-draft the full 2026 class.
+    _dm_hide_real = st.toggle(
+        "Hide players taken in the real 2026 draft",
+        value=True,
+        key="dm_hide_actual_drafted",
+        help="On: Best Available and team boards skip every pick in the 2026 draft "
+             "results. Off: the full class is available, for mock drafts.",
+    )
+
     # ── Remaining board (read once) ──────────────────────────────────────────
-    _remaining = dm_get_draft_remaining_board(seasonid=1, limit=300)
+    _remaining = dm_get_draft_remaining_board(
+        seasonid=1, limit=300, exclude_actual_drafted=_dm_hide_real
+    )
 
     # ── Draft grade helpers ──────────────────────────────────────────────────
 
@@ -2617,7 +2632,7 @@ def render_draft_mode(conn=None) -> None:
 
         # Seed need state for this team if not yet present in session
         if _dm_team not in st.session_state["draft_need_state"]:
-            _seed_tb = dm_get_draft_team_board(team_code=_dm_team, seasonid=1, limit=5)
+            _seed_tb = dm_get_draft_team_board(team_code=_dm_team, seasonid=1, limit=5, exclude_actual_drafted=_dm_hide_real)
             if _seed_tb:
                 import json as _seed_json
                 _seed_weights: dict[str, int] = {}
@@ -3079,7 +3094,7 @@ def render_draft_mode(conn=None) -> None:
             _sorted_rem = list(_remaining)
 
             if _dm_view in ("best_fit_team", "best_available_team"):
-                _tb_ctx = dm_get_draft_team_board(team_code=_dm_team, seasonid=1, limit=5)
+                _tb_ctx = dm_get_draft_team_board(team_code=_dm_team, seasonid=1, limit=5, exclude_actual_drafted=_dm_hide_real)
                 if not _tb_ctx:
                     _empty_state_msg = (
                         f"No team board context for {_dm_team}. "
@@ -3164,7 +3179,7 @@ def render_draft_mode(conn=None) -> None:
             elif _dm_view == "safest":
                 # Safest composite: 0.25×availability + 0.20×alignment + 0.20×need
                 #                    + 0.15×fit + 0.20×low_risk
-                _tb_full_s    = dm_get_draft_team_board(team_code=_dm_team, seasonid=1, limit=5)
+                _tb_full_s    = dm_get_draft_team_board(team_code=_dm_team, seasonid=1, limit=5, exclude_actual_drafted=_dm_hide_real)
                 _needs_pos_set: set[str] = set()
                 if _tb_full_s:
                     _prem_s, _sec_s, _ = _parse_team_needs(_tb_full_s)
@@ -3411,7 +3426,7 @@ def render_draft_mode(conn=None) -> None:
                     _team_boards: dict[str, list[dict]] = {}
                     for _lt in _log_teams:
                         try:
-                            _team_boards[_lt] = dm_get_draft_team_board(team_code=_lt, seasonid=1, limit=300)
+                            _team_boards[_lt] = dm_get_draft_team_board(team_code=_lt, seasonid=1, limit=300, exclude_actual_drafted=_dm_hide_real)
                         except Exception:
                             _team_boards[_lt] = []
 
@@ -3686,7 +3701,7 @@ def render_draft_mode(conn=None) -> None:
                     # Team fit grade — look up team board for drafting team (not hat team)
                     _dv_tb_rows: list[dict] = []
                     try:
-                        _dv_tb_rows = dm_get_draft_team_board(team_code=_dv_team, seasonid=1, limit=300)
+                        _dv_tb_rows = dm_get_draft_team_board(team_code=_dv_team, seasonid=1, limit=300, exclude_actual_drafted=_dm_hide_real)
                     except Exception:
                         pass
                     _dv_tb_row  = next((r for r in _dv_tb_rows if r.get("prospect_id") == _inspect_pid), None)
@@ -3783,7 +3798,7 @@ def render_draft_mode(conn=None) -> None:
             # ── 4-bullet structure: Need / Value / Why this fits / Risk ──────
             _insp_team_row: dict | None = None
             try:
-                _tb_all = dm_get_draft_team_board(team_code=_dm_team, seasonid=1, limit=300)
+                _tb_all = dm_get_draft_team_board(team_code=_dm_team, seasonid=1, limit=300, exclude_actual_drafted=_dm_hide_real)
                 _insp_team_row = next(
                     (r for r in _tb_all if r.get("prospect_id") == _inspect_pid), None
                 )
@@ -4176,16 +4191,17 @@ _TEAM_ABBR: dict[str, str] = {
 
 
 @st.cache_data(ttl=300)
-def _load_drafted_lookup() -> dict[str, dict]:
+def _load_drafted_lookup() -> dict[int, dict]:
     """
-    Return a dict keyed on prospects.display_name for every pick in draft_results
-    (season_id=1). Values: {overall_pick, pick_round, pick_in_round, team_name}.
-    JOIN is done in SQL to avoid Python name-matching fragility.
+    Return a dict keyed on prospect_id for every pick in draft_results
+    (season_id=1). Values: {pick_overall, pick_round, pick_in_round, team_name}.
+    Keyed on prospect_id, not display_name, so two players who share a name
+    can never hide or label each other.
     """
     try:
         with connect() as conn:
             rows = conn.execute("""
-                SELECT p.display_name,
+                SELECT dr.prospect_id,
                        dr.pick_overall,
                        dr.pick_round,
                        dr.pick_in_round,
@@ -4194,7 +4210,7 @@ def _load_drafted_lookup() -> dict[str, dict]:
                 JOIN prospects p ON p.prospect_id = dr.prospect_id
                 WHERE dr.season_id = 1
             """).fetchall()
-            return {row["display_name"]: dict(row) for row in rows}
+            return {int(row["prospect_id"]): dict(row) for row in rows}
     except Exception:
         return {}
 
@@ -4588,6 +4604,11 @@ if selected_user_tag_labels:
     )
     filtered = filtered[_utag_mask]
 
+# Hide Drafted must run before the display table is built from `filtered`.
+_drafted_lookup: dict[int, dict] = _load_drafted_lookup()
+if hide_drafted and _drafted_lookup:
+    filtered = filtered[~filtered["prospect_id"].astype(int).isin(list(_drafted_lookup))]
+
 if sort_by == "APEX Rank":
     filtered = filtered.sort_values(
         ["auto_apex_rank", "apex_composite"],
@@ -4683,22 +4704,15 @@ display["Snapshot"] = (
     else filtered["snapshot_date"]
 )
 
-_drafted_lookup: dict[str, dict] = _load_drafted_lookup()
-
-if hide_drafted and _drafted_lookup:
-    _drafted_names = set(_drafted_lookup.keys())
-    filtered = filtered[~filtered["display_name"].isin(_drafted_names)]
-
-
-def _fmt_drafted(player_name: str) -> str:
-    info = _drafted_lookup.get(player_name)
+def _fmt_drafted(prospect_id) -> str:
+    info = _drafted_lookup.get(int(prospect_id))
     if not info:
         return ""
     abbr = _TEAM_ABBR.get(info["team_name"], info["team_name"])
     return f"R{info['pick_round']} · #{info['pick_overall']} · {abbr}"
 
 
-display["Drafted"] = filtered["display_name"].apply(_fmt_drafted)
+display["Drafted"] = filtered["prospect_id"].apply(_fmt_drafted)
 
 display = display.reset_index(drop=True)
 
