@@ -174,10 +174,13 @@ def upsert_apex_score_v24(
     llm_call_id:     int,
     weights_version: str,
     scorer_version:  str,
+    tier_borderline: str | None = None,
+    analyst_capital: str | None = None,
 ) -> None:
     """
     v2.4 write: the score row and its provenance (llm_call_id, weights_version,
-    scorer_version, migration 0063) in one transaction. The caller commits.
+    scorer_version, migration 0063) plus tier_borderline and analyst_capital
+    (migration 0064) in one transaction. The caller commits.
     """
     upsert_apex_score(
         conn,
@@ -194,10 +197,12 @@ def upsert_apex_score_v24(
     conn.execute(
         """
         UPDATE apex_scores
-        SET llm_call_id = ?, weights_version = ?, scorer_version = ?
+        SET llm_call_id = ?, weights_version = ?, scorer_version = ?,
+            tier_borderline = ?, analyst_capital = ?
         WHERE prospect_id = ? AND season_id = ? AND model_version = ?
         """,
-        (llm_call_id, weights_version, scorer_version, prospect_id, season_id, model_version),
+        (llm_call_id, weights_version, scorer_version, tier_borderline, analyst_capital,
+         prospect_id, season_id, model_version),
     )
 
 
