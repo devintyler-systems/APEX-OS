@@ -4,7 +4,7 @@ APEX OS is a deterministic draft operating system that turns 16 ranking sources,
 
 ---
 
-Last Updated (UTC): 2026-12-16T04:28:25.782266+00:00
+Last Updated (UTC): 2026-12-18T09:03:48.220544+00:00
 
 ---
 
@@ -25,6 +25,61 @@ Last Updated (UTC): 2026-12-16T04:28:25.782266+00:00
 As of Session 101 (post-fix): DEDUP_GHOST and INACTIVE_SNAPSHOT passes complete. 304 MULTI_ACTIVE real-school clusters remain — require manual review before any further deactivation.
 
 ## Last Completed Milestone
+
+Session 127 close (APEX v2.4 full board scored and committed; pre-batch fixes; repeatability test;
+migration 0064 borderline tier flag + capital-from-composite policy. PRs #21-#26 merged.)
+
+Session 127 close:
+- DB writes: YES (canonical C:\DraftOS). Commits on main: 0c7ee5f (260 v2.4 rows), d951a0d (263 + 3
+  retries), c7d4770 (migration 0064 + rewrite). Backups (data/exports/backups/): draftos.sqlite.backup.apex_*
+  (v2.4 collect + retries), rewrite-stored backup.
+- Migrations applied: 66 rows (0001-0064). Next migration: 0065. DB 40,402,944 bytes, 67 tables.
+  0064_apex_v24_borderline_capital: apex_scores.tier_borderline, apex_scores.analyst_capital (v2.4 rows only).
+- APEX v2.4 full board: 268 apex_v2.4 rows (263 via Message Batch msgbatch_01BWmEvyfUZtMTkGj2aamyXk, 50%
+  price, ~$18; 3 sync retries; 5 S126 pilots), 268 apex_llm_calls, --verify OK. Opus 5.5, effort high,
+  fallbacks off. Tiers: ELITE 2 | DAY1 27 | DAY2 129 | DAY3 105 | UDFA-P 5 | UDFA 0.
+  v2.4 is NOT the live board: divergence, team fit and the audit still read apex_v2.3. All v2.4 rows are
+  post-draft: never grade the 2026 draft with them.
+- Batch path (PR #21): --submit-batch / --collect-batch in run_apex_scoring_v24_2026.py; needs --fallbacks 0
+  (Batches API rejects fallbacks). Failed results are not stored; rerun resends only those.
+- Pre-batch fixes (PR #22): Eli Heidenreich (4032) -> RB (TOP50_POSITION_OVERRIDES + unforced RB-4
+  direction; v2.4 RB-4 Chess Piece 45.6). Measurables guard: bigboard shift is per row (43 of 611 rows);
+  unshifted rows fill forty/10-yd/vertical/broad; shuttle/3-cone never; 61 prompts gained timed data.
+  docs/reviews/apex_premium_misses_2026.md: Simpson/Hood/Cisse misses were the archetype-weight PVC
+  discount (0.63-0.68); Zion Young was a wrong-size Tweener call from the identity split.
+- McCoy override confidence 'Tier B-Conditional' -> 'Tier B' (PR #23); test enforces Tier A/B/C labels.
+- v2.4 vs v2.3 (268 paired): Spearman raw 0.769, composite 0.553; archetype code changed 54%, primary FM
+  67%. Composite gain is mostly PVC (EDGE +12.6, QB +13.3; RB -3.0).
+- Repeatability (PR #24, #25 UTF-8 fix; msgbatch_01BffFmE1qxLro4DnXBGcPFA, 20 identical requests, no DB
+  write): archetype 90%, primary FM 90%, confidence 85%, gap label 80%, secondary FM 70%, tier 75%;
+  raw mean |change| 1.8, max 5.2. Report: data/exports/apex_repeatability/<batch>.md (local).
+- Borderline + capital (PR #26): engine.BORDERLINE_BAND = 2.0, tier_borderline() -> 72 of 268 v2.4 rows
+  flagged (DAY2/DAY3 45, DAY1/DAY2 17, DAY3/UDFA-P 7, ELITE/DAY1 3). v2.4 capital = derive_capital_range
+  (composite); analyst pre-draft capital_range kept in analyst_capital (22 rows). --rewrite-stored updated
+  89 rows; 21 override_log CAPITAL_POLICY_V24.
+- override_log: 142 rows. Tests: 115 passing (in-season suite excluded). Doctor: PASSED.
+
+Key findings:
+- The v2.3 -> v2.4 relabeling is real version disagreement, not noise (90% repeatability). Tier is the
+  unstable field near cutoffs; show tier_borderline wherever a v2.4 tier is displayed.
+- v2.4 capital is the model's value view, not a draft prediction (Reese pick 5 and Love pick 3 both R4
+  under ILB/RB PVC).
+
+Open findings (not fixed):
+- Cutover decision: when (and whether) v2.4 replaces v2.3 as the live board (divergence, team fit, cards).
+- Repeatability sample is 20; archetype agreement CI roughly 70-97%.
+- Carried: 26 stale divergence rows on inactive prospects; measurables on deactivated aliases; anchor
+  weight decision before 2027; bigboard height migration (now 0065); Dependabot alert (1 moderate);
+  grader should flag ghost-position baseline rows (Heidenreich ILB-2 on ghost 213); stale ghost PIDs
+  4, 5, 10, 12 in TOP50_POSITION_OVERRIDES; Bailey/Stroman unsourced narrative; 60 unreviewed Draft Cards.
+
+## Next Milestone
+
+Session 128: Push hide_drafted awareness into Draft Mode remaining board (carried from S124 plan).
+Off-board (drafted) prospects should be excluded from Best Available automatically.
+No DB changes.
+
+## Last Completed Milestone (previous)
 
 Session 126 close (identity merge of 38 duplicate active PIDs; pre-R1 baseline named the audit source;
 draft_results seeded R3-R7 (252 picks); effective PVC capped at 1.00; APEX v2.4 scorer merged and its
@@ -87,13 +142,7 @@ Open findings (not fixed):
 - Carried: Bailey/Stroman unsourced v2.3 narrative; 60 unreviewed drafted Draft Cards; exporter
   not in weekly run; run_apex_scoring_2026 imports anthropic at load.
 
-## Next Milestone
-
-Session 127: Push hide_drafted awareness into Draft Mode remaining board (carried from S124 plan).
-Off-board (drafted) prospects should be excluded from Best Available automatically.
-No DB changes.
-
-## Last Completed Milestone (previous)
+## Earlier Milestone (Session 125)
 
 Session 125 close (CLAUDE.md synced to DB. perplexity_agg_2026 weighted T3 0.7. Migration 0062 + frozen
 pre-draft consensus benchmark. Ghost-PID source rankings credited to active twins via prospect_canonical_map;
