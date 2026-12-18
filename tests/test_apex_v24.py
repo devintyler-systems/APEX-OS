@@ -370,3 +370,10 @@ def test_sync_and_batch_send_identical_params(conn):
     params = V.request_params(req, sys_prompt)
     assert params["model"] == V.DEFAULT_MODEL and params["output_config"]["effort"] == "high"
     assert params["system"] == sys_prompt and "fallbacks" not in params
+
+
+def test_override_eval_confidence_values_are_canonical():
+    # A non-canonical label in an override is echoed by the model and fails v2.4 validation.
+    bad = {pid: o.get("eval_confidence") for pid, o in V.v23.ARCHETYPE_OVERRIDES.items()
+           if o.get("eval_confidence") is not None and o.get("eval_confidence") not in V._CONFIDENCE}
+    assert bad == {}

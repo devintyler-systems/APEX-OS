@@ -546,9 +546,11 @@ ARCHETYPE_OVERRIDES: dict[int, dict] = {
             "Q3": "CLEAR — competitive toughness and assignment execution vs. NFL-caliber competition confirmed",
             "Q4": "CLEAR — processing and anticipation confirmed as primary mechanism, not reactionary",
         },
-        "eval_confidence": "Tier B-Conditional",
+        # Was "Tier B-Conditional" (S127): v2.4 accepts only Tier A/B/C and the model echoed
+        # the label, so his batch result failed validation. The condition lives in the note.
+        "eval_confidence": "Tier B",
         "eval_confidence_note": (
-            "Tier A mechanism. Tier B capital. Tier A only if combine medicals confirm pre-injury "
+            "Tier B, conditional on medicals. Tier A mechanism. Tier B capital. Tier A only if combine medicals confirm pre-injury "
             "movement quality is intact. ACL tear January 2025, missed entire 2025 season. "
             "Injury vector HARD CAP at 6/10 — framework rule: no prospect who has missed a full "
             "season to soft tissue injury may exceed 6/10 on injury vector until two full "
